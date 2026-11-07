@@ -1,0 +1,66 @@
+{
+  "name": "frame-generative-notebook",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A personal, local image generation notebook",
+  "author": "Frame",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "tsc -b && vite build",
+    "start": "node server/standalone.mjs",
+    "desktop": "npm run build && electron .",
+    "package": "npm run build && electron-builder --mac dir --publish never",
+    "test": "node --test tests/*.test.mjs",
+    "test:ui": "node tests/ui.mjs",
+    "test:desktop": "node tests/desktop.mjs --packaged"
+  },
+  "dependencies": {
+    "archiver": "^8.0.0",
+    "diff": "^8.0.2",
+    "express": "^5.1.0",
+    "fflate": "^0.8.2",
+    "lucide-react": "^0.468.0",
+    "multer": "^2.0.2",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@types/diff": "^7.0.2",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "electron": "^45.2.3",
+    "electron-builder": "^26.18.0",
+    "typescript": "~5.9.3",
+    "vite": "^6.4.1"
+  },
+  "overrides": {
+    "@electron/universal": { "minimatch": "^11.0.1" },
+    "app-builder-lib": { "minimatch": "^11.0.1" },
+    "readdir-glob": { "minimatch": "^11.0.1" }
+  },
+  "build": {
+    "appId": "personal.frame.notebook",
+    "productName": "Frame",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "server/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "target": "dir",
+      "category": "public.app-category.graphics-design",
+      "identity": null,
+      "icon": "build/icon.png"
+    },
+    "asar": true
+  }
+}

@@ -1,0 +1,17 @@
+node_modules/
+dist/
+release/
+.test-data/
+test-results/
+*.log
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+!.env.example
+/library/
+/media/
+library.json
+library.json.previous
+.frame-lock
+Frame-backup-*.zip
