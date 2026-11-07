@@ -149,13 +149,15 @@ try {
   await expect(page.locator('.insight-card')).toHaveCount(1);
   step('狭い画面の表示・自分の作例を保持したサンプルの片付け');
 
-  const artPage = await context.newPage();
-  await artPage.setViewportSize({ width: 1024, height: 1024 });
-  const svg = (await fs.readFile(path.join(root, 'public/frame.svg'), 'utf8')).replace('<svg ', '<svg width="1024" height="1024" ');
-  await artPage.setContent(`<style>html,body{margin:0;background:transparent;overflow:hidden}</style>${svg}`);
-  await fs.mkdir(path.join(root, 'build'), { recursive: true });
-  await artPage.screenshot({ path: path.join(root, 'build/icon.png'), omitBackground: true });
-  await artPage.close();
+  if (!(await fs.access(path.join(root, 'build/icon.png')).then(() => true).catch(() => false))) {
+    const artPage = await context.newPage();
+    await artPage.setViewportSize({ width: 1024, height: 1024 });
+    const svg = (await fs.readFile(path.join(root, 'public/frame.svg'), 'utf8')).replace('<svg ', '<svg width="1024" height="1024" ');
+    await artPage.setContent(`<style>html,body{margin:0;background:transparent;overflow:hidden}</style>${svg}`);
+    await fs.mkdir(path.join(root, 'build'), { recursive: true });
+    await artPage.screenshot({ path: path.join(root, 'build/icon.png'), omitBackground: true });
+    await artPage.close();
+  }
   assert.deepEqual(errors, [], 'ブラウザーの実行エラーなし');
   console.log('UI workflows passed. Screenshots: test-results/');
 } catch (error) {

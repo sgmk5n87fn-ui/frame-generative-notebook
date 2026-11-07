@@ -1,8 +1,11 @@
-export type Asset = { id: string; url: string; originalName: string; mime: string; size: number; width: number; height: number };
+export type MediaKind = 'image' | 'video';
+export type Asset = { id: string; url: string; originalName: string; mime: string; kind?: MediaKind; size: number; width: number; height: number; duration?: number; posterUrl?: string };
+export type VideoSettings = { mode: '' | 'text-to-video' | 'image-to-video' | 'frames-to-video' | 'reference-to-video' | 'video-to-video' | 'other'; duration: number | null; fps: number | null; aspectRatio: string; audio: 'unspecified' | 'on' | 'off' };
 export type Entry = {
   id: string; title: string; prompt: string; model: string; collectionId: string; tags: string[];
   favorite: boolean; status: 'unreviewed' | 'keep' | 'retry'; observation: string; conditions: string;
   sourceKind: 'own' | 'found' | 'sample'; sourceUrl: string; parentId: string;
+  mediaType: MediaKind; negativePrompt: string; videoSettings: VideoSettings;
   images: Asset[]; references: Asset[]; createdAt: string; updatedAt: string; deletedAt: string | null;
 };
 export type Insight = {
@@ -18,7 +21,7 @@ export type Notice = (message: string, error?: boolean) => void;
 export const statusLabels = { unreviewed: '未評価', keep: '採用', retry: '要改善' };
 export const shortDate = (value: string) => new Date(value).toLocaleDateString('ja-JP', { month: '2-digit', day: '2-digit' });
 export const longDate = (value: string) => new Date(value).toLocaleString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-export const bytesLabel = (bytes: number) => bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+export const bytesLabel = (bytes: number) => bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : bytes < 1024 ** 3 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(2)} GB`;
 
 declare global {
   interface Window { frameDesktop?: { isDesktop: boolean; openLibrary: () => Promise<string> } }

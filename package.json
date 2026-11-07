@@ -1,9 +1,9 @@
 {
   "name": "frame-generative-notebook",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "A personal, local image generation notebook",
+  "description": "A personal, local image and video generation notebook",
   "author": "Frame",
   "main": "electron/main.cjs",
   "scripts": {
@@ -14,7 +14,9 @@
     "package": "npm run build && electron-builder --mac dir --publish never",
     "test": "node --test tests/*.test.mjs",
     "test:ui": "node tests/ui.mjs",
-    "test:desktop": "node tests/desktop.mjs --packaged"
+    "test:desktop": "node tests/desktop.mjs --packaged",
+    "test:video:ui": "node tests/video-ui.mjs",
+    "test:video:desktop": "node tests/video-ui.mjs --desktop"
   },
   "dependencies": {
     "archiver": "^8.0.0",
@@ -24,7 +26,8 @@
     "lucide-react": "^0.468.0",
     "multer": "^2.0.2",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1",
@@ -39,9 +42,15 @@
     "vite": "^6.4.1"
   },
   "overrides": {
-    "@electron/universal": { "minimatch": "^11.0.1" },
-    "app-builder-lib": { "minimatch": "^11.0.1" },
-    "readdir-glob": { "minimatch": "^11.0.1" }
+    "@electron/universal": {
+      "minimatch": "^11.0.1"
+    },
+    "app-builder-lib": {
+      "minimatch": "^11.0.1"
+    },
+    "readdir-glob": {
+      "minimatch": "^11.0.1"
+    }
   },
   "build": {
     "appId": "personal.frame.notebook",

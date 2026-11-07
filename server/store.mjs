@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
 import { initialLibrary } from './samples.mjs';
+import { inspectFile, IMAGE_LIMIT, VIDEO_LIMIT, upgradeLibrary } from './media.mjs';
 
 export class UserError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -25,11 +27,27 @@ export function entryFields(value) {
   if (sourceUrl && !/^https?:\/\/[^\s]+$/i.test(sourceUrl)) throw new UserError('出典URLは http または https で入力してください。');
   return {
     title: cleanText(value.title, 200), prompt: cleanText(value.prompt, 100000),
+    mediaType: value.mediaType === 'video' ? 'video' : 'image',
+    negativePrompt: cleanText(value.negativePrompt, 50000), videoSettings: videoFields(value.videoSettings),
     model: cleanText(value.model, 200), collectionId: cleanText(value.collectionId, 100),
     tags: cleanTags(value.tags ?? []), observation: cleanText(value.observation, 50000),
     conditions: cleanText(value.conditions, 10000), parentId: cleanText(value.parentId, 100),
     sourceKind, sourceUrl, favorite: value.favorite === true,
     status: ['keep', 'retry', 'unreviewed'].includes(value.status) ? value.status : 'unreviewed',
+  };
+}
+
+export function videoFields(value = {}) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new UserError('動画の生成条件が正しくありません。');
+  const optionalNumber = (input, max) => {
+    if (input === '' || input === undefined || input === null) return null;
+    if (typeof input !== 'number' || !Number.isFinite(input) || input <= 0 || input > max) throw new UserError('秒数は3600秒、FPSは240までの正の数で入力してください。');
+    return input;
+  };
+  return {
+    mode: ['', 'text-to-video', 'image-to-video', 'frames-to-video', 'reference-to-video', 'video-to-video', 'other'].includes(value.mode) ? value.mode : '',
+    duration: optionalNumber(value.duration, 3600), fps: optionalNumber(value.fps, 240),
+    aspectRatio: cleanText(value.aspectRatio, 40), audio: ['on', 'off'].includes(value.audio) ? value.audio : 'unspecified',
   };
 }
 
@@ -45,28 +63,23 @@ export function noteFields(value, library) {
   };
 }
 
-export function imageType(bytes) {
-  if (bytes.length < 12) return null;
-  if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return ['png', 'image/png'];
-  if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return ['jpg', 'image/jpeg'];
-  if (['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString())) return ['gif', 'image/gif'];
-  if (bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP') return ['webp', 'image/webp'];
-  if (bytes.subarray(4, 8).toString() === 'ftyp' && /avif|avis/.test(bytes.subarray(8, 32).toString())) return ['avif', 'image/avif'];
-  return null;
-}
-
 export class LibraryStore {
   constructor(directory) { this.directory = directory; this.file = path.join(directory, 'library.json'); this.queue = Promise.resolve(); }
   async init() {
     await fs.mkdir(path.join(this.directory, 'media'), { recursive: true, mode: 0o700 });
     await this.acquireLock();
     try {
+      let fresh = false;
       try { this.state = JSON.parse(await fs.readFile(this.file, 'utf8')); }
       catch (error) {
         if (error.code !== 'ENOENT') throw new Error(`ライブラリを読み込めません。元のファイルは保持しています: ${this.file}`, { cause: error });
-        this.state = initialLibrary(); await this.write(this.state);
+        this.state = initialLibrary(); fresh = true;
       }
-      if (this.state.schemaVersion !== 1 || !Array.isArray(this.state.entries) || !Array.isArray(this.state.notes) || !Array.isArray(this.state.collections)) throw new Error('対応していないライブラリ形式です。');
+      if (![1, 2].includes(this.state.schemaVersion) || !Array.isArray(this.state.entries) || !Array.isArray(this.state.notes) || !Array.isArray(this.state.collections)) throw new Error('対応していないライブラリ形式です。');
+      const migrating = this.state.schemaVersion === 1;
+      if (!fresh && migrating) await fs.copyFile(this.file, path.join(this.directory, 'library.before-video.json'), constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; });
+      this.state = upgradeLibrary(this.state);
+      if (fresh || migrating) await this.write(this.state);
       return this;
     } catch (error) { await this.releaseLock(); throw error; }
   }
@@ -120,17 +133,20 @@ export class LibraryStore {
     this.queue = task;
     return task;
   }
-  async saveImage(file, dimensions = {}) {
-    const type = imageType(file.buffer);
-    if (!type) throw new UserError('PNG・JPEG・WebP・GIF・AVIFの画像を選んでください。');
-    const id = createHash('sha256').update(file.buffer).digest('hex');
+  async saveMedia(file, dimensions = {}, poster = false) {
+    const inspected = await inspectFile(file.path);
+    if (!inspected || (poster && inspected.type[2] !== 'image')) throw new UserError('PNG・JPEG・WebP・GIF・AVIF、MP4・MOV・WebMを選んでください。');
+    const { type, hash: id, size } = inspected;
+    if (size > (poster ? 2 * 1024 * 1024 : type[2] === 'video' ? VIDEO_LIMIT : IMAGE_LIMIT)) throw new UserError(poster ? 'サムネイルが大きすぎます。' : '画像は32MB、動画は1GBまで保存できます。');
     const filename = `${id}.${type[0]}`;
-    await fs.writeFile(path.join(this.directory, 'media', filename), file.buffer, { flag: 'wx', mode: 0o600 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
+    await fs.chmod(file.path, 0o600);
+    await fs.copyFile(file.path, path.join(this.directory, 'media', filename), constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; });
     // Multipart names are sent as UTF-8 by browsers; busboy exposes latin1 strings.
     const decoded = Buffer.from(file.originalname, 'latin1').toString('utf8');
-    return { id, url: `/media/${filename}`, originalName: cleanText(decoded, 500), mime: type[1], size: file.size,
+    return { id, url: `/media/${filename}`, originalName: cleanText(decoded, 500), mime: type[1], kind: type[2], size,
       width: Number.isFinite(dimensions.width) ? Math.max(0, Math.min(dimensions.width, 100000)) : 0,
-      height: Number.isFinite(dimensions.height) ? Math.max(0, Math.min(dimensions.height, 100000)) : 0 };
+      height: Number.isFinite(dimensions.height) ? Math.max(0, Math.min(dimensions.height, 100000)) : 0,
+      ...(type[2] === 'video' ? { duration: Number.isFinite(dimensions.duration) ? Math.max(0, Math.min(dimensions.duration, 86400)) : 0 } : {}) };
   }
   async info() {
     const files = await fs.readdir(path.join(this.directory, 'media'));

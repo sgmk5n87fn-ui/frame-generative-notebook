@@ -2,6 +2,7 @@ const { app, BrowserWindow, Menu, shell, ipcMain, dialog } = require('electron')
 const path = require('node:path');
 
 app.setName('Frame');
+if (process.env.FRAME_USER_DATA_DIR) app.setPath('userData', process.env.FRAME_USER_DATA_DIR);
 let localServer;
 let mainWindow;
 const gotLock = app.requestSingleInstanceLock();

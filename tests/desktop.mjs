@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'frame-desktop-'));
+await fs.mkdir(path.join(directory, 'user-data'));
 const executablePath = process.argv.includes('--packaged') ? path.join(root, 'release', process.arch === 'arm64' ? 'mac-arm64' : 'mac', 'Frame.app/Contents/MacOS/Frame') : undefined;
-const options = { executablePath, args: executablePath ? [] : [root], env: { ...process.env, FRAME_LIBRARY_DIR: directory }, timeout: 30000 };
+const options = { executablePath, args: executablePath ? [] : [root], env: { ...process.env, FRAME_LIBRARY_DIR: directory, FRAME_USER_DATA_DIR: path.join(directory, 'user-data') }, timeout: 30000 };
 let instance;
 try {
   instance = await _electron.launch(options);

@@ -13,5 +13,6 @@ test-results/
 /media/
 library.json
 library.json.previous
+library.before-video.json
 .frame-lock
 Frame-backup-*.zip
