@@ -14,7 +14,8 @@ import { Settings } from './components/Settings';
 
 type Confirmation = { title: string; message: string; label: string; action: () => Promise<void> };
 
-function FrameMark({ size = 30 }: { size?: number }) { return <svg width={size} height={size} viewBox="0 0 40 40" fill="none" aria-hidden="true"><rect width="40" height="40" rx="11" fill="currentColor" /><path d="M12 17V12H17M23 12H28V17M28 23V28H23M17 28H12V23" stroke="#273326" strokeWidth="2.1" strokeLinecap="round" /><circle cx="20" cy="20" r="2.5" fill="#273326" /></svg>; }
+// 版ずれ: the kusumi fill sits a few px off the ink outline.
+function FrameMark({ size = 30 }: { size?: number }) { return <svg width={size} height={size} viewBox="0 0 40 40" fill="none" aria-hidden="true"><rect className="mark-fill" x="7.5" y="7.5" width="30" height="30" rx="8" /><path d="M5 13V5H13M25 5H33V13M33 25V33H25M13 33H5V25" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" /><circle cx="19" cy="19" r="2.8" fill="currentColor" /></svg>; }
 
 export default function App() {
   const [library, setLibrary] = useState<Library | null>(null);

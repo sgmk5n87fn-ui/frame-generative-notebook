@@ -21,7 +21,7 @@ else {
       mainWindow = new BrowserWindow({
         width: 1480, height: 980, minWidth: 1040, minHeight: 720,
         title: 'Frame — 生成ノート', titleBarStyle: 'hiddenInset',
-        trafficLightPosition: { x: 21, y: 20 }, backgroundColor: '#f7f7f2', show: false,
+        trafficLightPosition: { x: 21, y: 20 }, backgroundColor: '#f5efe3', show: false,
         webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
       });
       mainWindow.webContents.setWindowOpenHandler(({ url }) => {
