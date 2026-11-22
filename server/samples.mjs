@@ -38,7 +38,7 @@ export function initialLibrary() {
     };
   });
   return {
-    schemaVersion: 1, entries, collections,
+    schemaVersion: 1, entries, characters: [], collections,
     notes: [{
       id: 'sample-note', title: '比較する観点を、先に決めておく',
       content: '光の方向、構図、素材感など、何を見比べたいかを一つ決めてから試す。変更した指示と結果をセットで残し、複数の作例で確かめてから自分の知見にする。\n\nこれは使い方を示すサンプルメモです。関連画像は表示確認用の写真で、生成結果ではありません。',

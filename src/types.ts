@@ -1,8 +1,13 @@
 export type MediaKind = 'image' | 'video';
 export type Asset = { id: string; url: string; originalName: string; mime: string; kind?: MediaKind; size: number; width: number; height: number; duration?: number; posterUrl?: string };
 export type VideoSettings = { mode: '' | 'text-to-video' | 'image-to-video' | 'frames-to-video' | 'reference-to-video' | 'video-to-video' | 'other'; duration: number | null; fps: number | null; aspectRatio: string; audio: 'unspecified' | 'on' | 'off' };
+export type Character = {
+  id: string; name: string; summary: string; prompt: string; negativePrompt: string;
+  model: string; conditions: string; profile: string; tags: string[];
+  favorite: boolean; images: Asset[]; createdAt: string; updatedAt: string;
+};
 export type Entry = {
-  id: string; title: string; prompt: string; model: string; collectionId: string; tags: string[];
+  id: string; title: string; prompt: string; model: string; collectionId: string; characterIds: string[]; tags: string[];
   favorite: boolean; status: 'unreviewed' | 'keep' | 'retry'; observation: string; conditions: string;
   sourceKind: 'own' | 'found' | 'sample'; sourceUrl: string; parentId: string;
   mediaType: MediaKind; negativePrompt: string; videoSettings: VideoSettings;
@@ -14,7 +19,7 @@ export type Insight = {
 };
 export type Collection = { id: string; name: string; color: string };
 export type Library = {
-  schemaVersion: number; entries: Entry[]; notes: Insight[]; collections: Collection[];
+  schemaVersion: number; entries: Entry[]; characters: Character[]; notes: Insight[]; collections: Collection[];
   settings: { samplesHidden: boolean }; info: { directory: string; mediaBytes: number; mediaCount: number };
 };
 export type Notice = (message: string, error?: boolean) => void;

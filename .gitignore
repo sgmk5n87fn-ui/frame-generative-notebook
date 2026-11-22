@@ -14,5 +14,6 @@ test-results/
 library.json
 library.json.previous
 library.before-video.json
+library.before-characters.json
 .frame-lock
 Frame-backup-*.zip

@@ -20,6 +20,12 @@ export function cleanTags(value) {
   return [...new Set(value.map(tag => cleanText(tag, 80)).filter(Boolean))];
 }
 
+export function cleanIds(value, max = 40) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > max) throw new UserError('関連付けの指定が正しくありません。');
+  return [...new Set(value.map(id => cleanText(id, 100)).filter(Boolean))];
+}
+
 export function entryFields(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new UserError('作例の形式が正しくありません。');
   const sourceKind = ['own', 'found', 'sample'].includes(value.sourceKind) ? value.sourceKind : 'own';
@@ -30,10 +36,28 @@ export function entryFields(value) {
     mediaType: value.mediaType === 'video' ? 'video' : 'image',
     negativePrompt: cleanText(value.negativePrompt, 50000), videoSettings: videoFields(value.videoSettings),
     model: cleanText(value.model, 200), collectionId: cleanText(value.collectionId, 100),
+    characterIds: cleanIds(value.characterIds),
     tags: cleanTags(value.tags ?? []), observation: cleanText(value.observation, 50000),
     conditions: cleanText(value.conditions, 10000), parentId: cleanText(value.parentId, 100),
     sourceKind, sourceUrl, favorite: value.favorite === true,
     status: ['keep', 'retry', 'unreviewed'].includes(value.status) ? value.status : 'unreviewed',
+  };
+}
+
+export function characterFields(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new UserError('人物・キャラの形式が正しくありません。');
+  const name = cleanText(value.name, 200);
+  if (!name) throw new UserError('人物・キャラの名前を入力してください。');
+  return {
+    name,
+    summary: cleanText(value.summary, 400),
+    prompt: cleanText(value.prompt, 100000),
+    negativePrompt: cleanText(value.negativePrompt, 50000),
+    model: cleanText(value.model, 200),
+    conditions: cleanText(value.conditions, 20000),
+    profile: cleanText(value.profile, 100000),
+    tags: cleanTags(value.tags ?? []),
+    favorite: value.favorite === true,
   };
 }
 
@@ -75,9 +99,12 @@ export class LibraryStore {
         if (error.code !== 'ENOENT') throw new Error(`ライブラリを読み込めません。元のファイルは保持しています: ${this.file}`, { cause: error });
         this.state = initialLibrary(); fresh = true;
       }
-      if (![1, 2].includes(this.state.schemaVersion) || !Array.isArray(this.state.entries) || !Array.isArray(this.state.notes) || !Array.isArray(this.state.collections)) throw new Error('対応していないライブラリ形式です。');
-      const migrating = this.state.schemaVersion === 1;
-      if (!fresh && migrating) await fs.copyFile(this.file, path.join(this.directory, 'library.before-video.json'), constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; });
+      if (![1, 2, 3].includes(this.state.schemaVersion) || !Array.isArray(this.state.entries) || !Array.isArray(this.state.notes) || !Array.isArray(this.state.collections) || (this.state.schemaVersion >= 3 && !Array.isArray(this.state.characters))) throw new Error('対応していないライブラリ形式です。');
+      const migrating = this.state.schemaVersion < 3;
+      if (!fresh && migrating) {
+        const snapshotName = this.state.schemaVersion === 1 ? 'library.before-video.json' : 'library.before-characters.json';
+        await fs.copyFile(this.file, path.join(this.directory, snapshotName), constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; });
+      }
       this.state = upgradeLibrary(this.state);
       if (fresh || migrating) await this.write(this.state);
       return this;

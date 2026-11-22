@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpFromLine, ImagePlus, Plus, X, ChevronDown, CornerDownRight, Star, Image as ImageIcon, Film } from 'lucide-react';
-import type { Asset, Entry, Library, Notice, MediaKind, VideoSettings } from '../types';
+import { ArrowUpFromLine, ImagePlus, Plus, X, ChevronDown, CornerDownRight, Star, Image as ImageIcon, Film, UserRound, Users, Sparkles } from 'lucide-react';
+import type { Asset, Character, Entry, Library, Notice, MediaKind, VideoSettings } from '../types';
 import { api, errorMessage, measureImage } from '../api';
 import { Busy, AssetPreview, Modal } from './UI';
 import { assetKind, entryKind, fileKind, fileTooLarge, inspectVideo, mediaAccept, defaultVideoSettings, videoModes } from '../media';
 
 type UploadItem = { key: string; kind: MediaKind; file?: File; asset?: Asset; url: string };
-export type EditorConfig = { entry?: Entry; parent?: Entry; files?: File[]; collectionId?: string; mediaType?: MediaKind };
+export type EditorConfig = { entry?: Entry; parent?: Entry; character?: Character; files?: File[]; collectionId?: string; mediaType?: MediaKind };
 const models = ['GPT Image 2.6', 'GPT Image 2.5', 'GPT Image 2', 'Midjourney', 'FLUX', 'Stable Diffusion', 'Adobe Firefly', 'Ideogram', 'その他'];
 const videoModels = ['Kling', 'Runway', 'Veo', 'Luma', 'MiniMax', 'Pika', 'その他'];
 
@@ -32,26 +32,31 @@ function UploadArea({ title, items, setItems, type, onChange, onVideo }: { title
 
 export function EntryEditor({ config, library, onClose, onSaved, notice }: { config: EditorConfig; library: Library; onClose: () => void; onSaved: (entry: Entry) => void; notice: Notice }) {
   const source = config.entry || config.parent;
+  const presetCharacter = !source ? config.character : undefined;
   const [mediaType, setMediaType] = useState<MediaKind>(source ? entryKind(source) : config.files?.some(file => fileKind(file) === 'video') ? 'video' : config.mediaType || 'image');
   const [videoSettings, setVideoSettings] = useState<VideoSettings>(source?.videoSettings || defaultVideoSettings());
-  const [negativePrompt, setNegativePrompt] = useState(source?.negativePrompt || '');
+  const [negativePrompt, setNegativePrompt] = useState(source?.negativePrompt || presetCharacter?.negativePrompt || '');
   const [title, setTitle] = useState(config.entry?.title || (config.parent ? `${config.parent.title} の試行` : ''));
-  const [prompt, setPrompt] = useState(source?.prompt || '');
-  const [model, setModel] = useState(source?.sourceKind === 'sample' ? '' : source?.model || '');
+  const [prompt, setPrompt] = useState(source?.prompt || presetCharacter?.prompt || '');
+  const [model, setModel] = useState(source?.sourceKind === 'sample' ? '' : source?.model || presetCharacter?.model || '');
   const [collectionId, setCollection] = useState(source?.collectionId || config.collectionId || '');
+  const [characterIds, setCharacterIds] = useState<string[]>(() => source?.characterIds || (presetCharacter ? [presetCharacter.id] : []));
   const [tags, setTags] = useState<string[]>(source?.tags || []);
   const [tagInput, setTagInput] = useState('');
   const [favorite, setFavorite] = useState(config.entry?.favorite || false);
   const [status, setStatus] = useState<Entry['status']>(config.entry?.status || 'unreviewed');
   const [observation, setObservation] = useState(config.entry?.observation || '');
-  const [conditions, setConditions] = useState(source?.conditions || '');
+  const [conditions, setConditions] = useState(source?.conditions || presetCharacter?.conditions || '');
   const [sourceKind, setSourceKind] = useState<Entry['sourceKind']>(config.entry?.sourceKind || 'own');
   const [sourceUrl, setSourceUrl] = useState(config.entry?.sourceUrl || '');
   const [images, setImages] = useState<UploadItem[]>(() => [
     ...(config.entry?.images || []).map(asset => ({ key: asset.id, kind: assetKind(asset), asset, url: asset.url })),
     ...(config.files || []).map(file => ({ key: crypto.randomUUID(), kind: fileKind(file) || 'image', file, url: URL.createObjectURL(file) })),
   ]);
-  const [references, setReferences] = useState<UploadItem[]>(() => (source?.references || []).map(asset => ({ key: asset.id, kind: assetKind(asset), asset, url: asset.url })));
+  const [references, setReferences] = useState<UploadItem[]>(() => {
+    const initialAssets = source ? source.references : (presetCharacter?.images.slice(0, 8) || []);
+    return initialAssets.map(asset => ({ key: asset.id, kind: assetKind(asset), asset, url: asset.url }));
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const dirty = useRef(Boolean(config.files?.length));
@@ -60,6 +65,28 @@ export function EntryEditor({ config, library, onClose, onSaved, notice }: { con
   const requestClose = () => { if (!busy && (!dirty.current || window.confirm('入力中の内容を破棄して閉じますか？'))) onClose(); };
   const allTags = [...new Set(library.entries.flatMap(entry => entry.tags))].filter(tag => !tags.includes(tag));
   const addTag = (value: string) => { const next = value.split(/[,、\n]/).map(tag => tag.trim()).filter(Boolean); setTags([...new Set([...tags, ...next])].slice(0, 40)); setTagInput(''); dirty.current = true; };
+  const selectedCharacters = library.characters.filter(character => characterIds.includes(character.id));
+  const missingCharacterPrompts = selectedCharacters.map(character => character.prompt.trim()).filter(value => value && !prompt.includes(value));
+  const existingRefIds = new Set(references.map(item => item.asset?.id).filter(Boolean));
+  const addableCharacterAssets = selectedCharacters.flatMap(character => character.images).filter((asset, index, list) => !existingRefIds.has(asset.id) && list.findIndex(item => item.id === asset.id) === index);
+
+  function toggleCharacter(id: string) {
+    setCharacterIds(previous => previous.includes(id) ? previous.filter(item => item !== id) : [...previous, id]);
+    dirty.current = true;
+  }
+  function applyCharacterPrompts() {
+    if (!missingCharacterPrompts.length) return;
+    setPrompt(previous => [previous.trim(), ...missingCharacterPrompts].filter(Boolean).join('\n\n'));
+    dirty.current = true;
+  }
+  function applyCharacterReferences() {
+    if (!addableCharacterAssets.length) return;
+    const room = 8 - references.length;
+    if (room <= 0) { notice('参照画像・動画は8件まで追加できます'); return; }
+    const additions = addableCharacterAssets.slice(0, room).map(asset => ({ key: asset.id, kind: assetKind(asset), asset, url: asset.url }));
+    setReferences(previous => [...previous, ...additions]);
+    dirty.current = true;
+  }
 
   async function save(event: React.FormEvent) {
     event.preventDefault(); setError('');
@@ -80,7 +107,7 @@ export function EntryEditor({ config, library, onClose, onSaved, notice }: { con
         }
       }
       for (const poster of posters) form.append(`poster-${poster.index}`, poster.blob, `poster-${poster.index}.jpg`);
-      form.append('data', JSON.stringify({ title, prompt, model, mediaType, videoSettings, negativePrompt, collectionId, tags: [...new Set([...tags, ...tagInput.split(/[,、]/).map(tag => tag.trim()).filter(Boolean)])], favorite, status, observation, conditions, sourceKind, sourceUrl,
+      form.append('data', JSON.stringify({ title, prompt, model, mediaType, videoSettings, negativePrompt, collectionId, characterIds, tags: [...new Set([...tags, ...tagInput.split(/[,、]/).map(tag => tag.trim()).filter(Boolean)])], favorite, status, observation, conditions, sourceKind, sourceUrl,
         parentId: config.parent?.id || config.entry?.parentId || '',
         keepImageIds: images.filter(item => item.asset).map(item => item.asset!.id), keepReferenceIds: references.filter(item => item.asset).map(item => item.asset!.id), dimensions }));
       const result = await api<Entry>(config.entry ? `/entries/${config.entry.id}` : '/entries', { method: config.entry ? 'PATCH' : 'POST', body: form });
@@ -92,6 +119,7 @@ export function EntryEditor({ config, library, onClose, onSaved, notice }: { con
     <form onSubmit={save} onChange={() => { dirty.current = true; }}>
       <div className="editor-content"><div className="editor-media">
         {config.parent && <div className="parent-hint"><CornerDownRight size={16} /><span>元の作例：{config.parent.title}</span></div>}
+        {presetCharacter && <div className="parent-hint"><Users size={16} /><span>人物・キャラ：{presetCharacter.name}</span></div>}
         <UploadArea title="生成画像・動画" type="images" items={images} setItems={setImages} onChange={() => { dirty.current = true; }} onVideo={() => setMediaType('video')} />
         <p className="field-help">最初の素材がカバーになります。動画のサムネイル・長さ・解像度は自動取得します。プロンプトだけの保存もできます。</p>
         <UploadArea title="参照画像・動画" type="references" items={references} setItems={setReferences} onChange={() => { dirty.current = true; }} />
@@ -101,6 +129,23 @@ export function EntryEditor({ config, library, onClose, onSaved, notice }: { con
         <div className="media-type-picker" role="group" aria-label="メディアの種類"><button type="button" className={mediaType === 'image' ? 'selected' : ''} aria-pressed={mediaType === 'image'} disabled={images.some(item => item.kind === 'video')} title={images.some(item => item.kind === 'video') ? '動画を外すと画像に切り替えられます' : '画像の作例'} onClick={() => { setMediaType('image'); dirty.current = true; }}><ImageIcon size={16} />画像</button><button type="button" className={mediaType === 'video' ? 'selected' : ''} aria-pressed={mediaType === 'video'} onClick={() => { setMediaType('video'); dirty.current = true; }}><Film size={16} />動画</button></div>
         <label className="field">タイトル<input aria-label="タイトル" value={title} maxLength={200} onChange={event => setTitle(event.target.value)} placeholder="どんな作例ですか？" autoFocus /></label>
         <div className="field-row"><label className="field">モデル / バージョン<input aria-label="モデル / バージョン" list="model-options" value={model} maxLength={200} onChange={event => setModel(event.target.value)} placeholder={mediaType === 'video' ? '動画モデル名・バージョンを入力' : '例：GPT Image 2.6'} /><datalist id="model-options">{[...new Set([...(mediaType === 'video' ? videoModels : models), ...library.entries.map(entry => entry.model).filter(Boolean)])].map(name => <option key={name} value={name} />)}</datalist></label><label className="field">コレクション<select aria-label="コレクション" value={collectionId} onChange={event => setCollection(event.target.value)}><option value="">未整理の受け箱</option>{library.collections.map(collection => <option key={collection.id} value={collection.id}>{collection.name}</option>)}</select></label></div>
+        {library.characters.length > 0 && <div className="field character-picker-field">
+          <div className="field-heading"><label>登場する人物・キャラ</label><span>{characterIds.length > 0 ? `${characterIds.length}名を選択中` : '複数選択できます'}</span></div>
+          <div className="character-chip-picker" role="group" aria-label="登場する人物・キャラ">
+            {library.characters.map(character => {
+              const selected = characterIds.includes(character.id);
+              const cover = character.images[0];
+              return <button key={character.id} type="button" className={`character-chip ${selected ? 'selected' : ''}`} aria-pressed={selected} onClick={() => toggleCharacter(character.id)}>
+                <span className="character-chip-avatar">{cover ? <AssetPreview asset={cover} title={character.name} /> : <UserRound size={14} />}</span>
+                <span>{character.name}</span>
+              </button>;
+            })}
+          </div>
+          {(missingCharacterPrompts.length > 0 || (addableCharacterAssets.length > 0 && references.length < 8)) && <div className="character-quick-actions">
+            {missingCharacterPrompts.length > 0 && <button type="button" className="text-button" onClick={applyCharacterPrompts}><Sparkles size={14} />固定プロンプトを挿入</button>}
+            {addableCharacterAssets.length > 0 && references.length < 8 && <button type="button" className="text-button" onClick={applyCharacterReferences}><ImagePlus size={14} />参照画像を反映（+{Math.min(addableCharacterAssets.length, 8 - references.length)}）</button>}
+          </div>}
+        </div>}
         <label className="field">プロンプト<textarea aria-label="プロンプト" className="prompt-textarea" value={prompt} maxLength={100000} onChange={event => setPrompt(event.target.value)} placeholder="入力したプロンプトを、そのまま貼り付けてください。" rows={7} /></label>
         {mediaType === 'video' && <section className="video-settings"><h3><Film size={15} />動画の生成条件</h3><div className="field-row"><label className="field">生成方式<select aria-label="生成方式" value={videoSettings.mode} onChange={event => setVideoSettings({ ...videoSettings, mode: event.target.value as VideoSettings['mode'] })}><option value="">未設定</option>{Object.entries(videoModes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label className="field">音声<select aria-label="音声" value={videoSettings.audio} onChange={event => setVideoSettings({ ...videoSettings, audio: event.target.value as VideoSettings['audio'] })}><option value="unspecified">未指定</option><option value="on">あり</option><option value="off">なし</option></select></label></div><div className="field-row"><label className="field">指定秒数<input aria-label="指定秒数" type="number" min="0.1" max="3600" step="any" value={videoSettings.duration ?? ''} placeholder="例：5" onChange={event => setVideoSettings({ ...videoSettings, duration: event.target.value ? Number(event.target.value) : null })} /></label><label className="field">FPS<input aria-label="FPS" type="number" min="1" max="240" step="any" value={videoSettings.fps ?? ''} placeholder="例：24" onChange={event => setVideoSettings({ ...videoSettings, fps: event.target.value ? Number(event.target.value) : null })} /></label><label className="field">縦横比<input aria-label="縦横比" maxLength={40} value={videoSettings.aspectRatio} placeholder="16:9 / 9:16" onChange={event => setVideoSettings({ ...videoSettings, aspectRatio: event.target.value })} /></label></div></section>}
         <div className="field"><label htmlFor="tag-input">タグ</label><div className="tag-editor">{tags.map(tag => <span className="tag editable" key={tag}>{tag}<button aria-label={`タグ「${tag}」を削除`} type="button" onClick={() => { setTags(tags.filter(value => value !== tag)); dirty.current = true; }}><X size={11} /></button></span>)}<input id="tag-input" value={tagInput} maxLength={80} onChange={event => setTagInput(event.target.value)} onKeyDown={event => { if ((event.key === 'Enter' || event.key === ',') && !event.nativeEvent.isComposing) { event.preventDefault(); addTag(tagInput); } }} onBlur={() => { if (tagInput.trim()) addTag(tagInput); }} placeholder="入力してEnter" /></div>{allTags.length > 0 && <div className="tag-suggestions">{allTags.slice(0, 6).map(tag => <button type="button" key={tag} onClick={() => addTag(tag)}>+ {tag}</button>)}</div>}</div>

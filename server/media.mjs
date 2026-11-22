@@ -47,12 +47,28 @@ export const assetKind = asset => asset.kind === 'video' || asset.mime?.startsWi
 export const defaultVideoSettings = () => ({ mode: '', duration: null, fps: null, aspectRatio: '', audio: 'unspecified' });
 
 export function upgradeLibrary(library) {
+  const characters = Array.isArray(library.characters)
+    ? library.characters.map(character => ({
+      ...character,
+      summary: character.summary || '',
+      prompt: character.prompt || '',
+      negativePrompt: character.negativePrompt || '',
+      model: character.model || '',
+      conditions: character.conditions || '',
+      profile: character.profile || '',
+      tags: Array.isArray(character.tags) ? character.tags : [],
+      favorite: character.favorite === true,
+      images: Array.isArray(character.images) ? character.images.map(asset => ({ ...asset, kind: assetKind(asset) })) : [],
+    }))
+    : [];
+  const characterIds = new Set(characters.map(character => character.id));
   return {
-    ...library, schemaVersion: 2,
+    ...library, schemaVersion: 3, characters,
     entries: library.entries.map(entry => ({
       ...entry,
       mediaType: entry.mediaType === 'video' || entry.images.some(asset => assetKind(asset) === 'video') ? 'video' : 'image',
       negativePrompt: entry.negativePrompt || '', videoSettings: { ...defaultVideoSettings(), ...entry.videoSettings },
+      characterIds: Array.isArray(entry.characterIds) ? [...new Set(entry.characterIds.filter(id => characterIds.has(id)))] : [],
       images: entry.images.map(asset => ({ ...asset, kind: assetKind(asset) })),
       references: entry.references.map(asset => ({ ...asset, kind: assetKind(asset) })),
     })),

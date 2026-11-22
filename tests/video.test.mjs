@@ -82,7 +82,7 @@ test('旧版ライブラリと旧ZIPを引き継ぎ、移行前の管理情報�
   const reopened = await startServer({ directory: app.directory });
   try {
     const current = reopened.store.state.entries.find(item => item.id === entry.id);
-    assert.equal(reopened.store.state.schemaVersion, 2); assert.equal(current.mediaType, 'image');
+    assert.equal(reopened.store.state.schemaVersion, 3); assert.equal(current.mediaType, 'image');
     assert.equal(current.favorite, true); assert.deepEqual(current.tags, ['既存']); assert.equal(current.images[0].kind, 'image');
     assert.equal(JSON.parse(await fs.readFile(path.join(app.directory, 'library.before-video.json'), 'utf8')).schemaVersion, 1);
   } finally { await reopened.close(); }

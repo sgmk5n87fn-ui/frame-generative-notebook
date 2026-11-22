@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { LibraryStore, UserError, cleanText, entryFields, noteFields } from './store.mjs';
+import { LibraryStore, UserError, cleanText, entryFields, characterFields, noteFields } from './store.mjs';
 import { VIDEO_LIMIT, BACKUP_LIMIT, mediaPath } from './media.mjs';
 import { restoreBackup } from './backup.mjs';
 
@@ -54,8 +54,15 @@ export async function startServer({ directory, port = 0, dev = false }) {
     const keep = key => {
       const ids = data[key] ?? [];
       if (!Array.isArray(ids) || ids.length > 24) throw new UserError('画像の指定が正しくありません。');
-      const assets = key === 'keepImageIds' ? original?.images ?? [] : original?.references ?? parent?.references ?? [];
-      return ids.map(id => assets.find(asset => asset.id === id)).filter(Boolean);
+      const assets = key === 'keepImageIds'
+        ? original?.images ?? []
+        : [...(original?.references ?? []), ...(parent?.references ?? []), ...store.state.characters.flatMap(character => character.images)];
+      const result = [];
+      for (const id of ids) {
+        const asset = assets.find(item => item.id === id);
+        if (asset && !result.some(item => item.id === asset.id)) result.push(asset);
+      }
+      return result;
     };
     const images = keep('keepImageIds');
     const references = keep('keepReferenceIds');
@@ -79,6 +86,8 @@ export async function startServer({ directory, port = 0, dev = false }) {
     const entry = await store.mutate(library => {
       if (fields.collectionId && !library.collections.some(collection => collection.id === fields.collectionId)) throw new UserError('コレクションが見つかりません。');
       if (fields.parentId && !library.entries.some(item => item.id === fields.parentId)) fields.parentId = '';
+      const validCharacterIds = new Set(library.characters.map(character => character.id));
+      fields.characterIds = fields.characterIds.filter(id => validCharacterIds.has(id));
       const result = { ...fields, title: fields.title || fields.prompt.slice(0, 40) || images[0]?.originalName || '新しい作例',
         id: original?.id ?? randomUUID(), images, references, createdAt: original?.createdAt ?? now, updatedAt: now, deletedAt: null };
       if (original) library.entries[library.entries.findIndex(item => item.id === original.id)] = result;
@@ -113,6 +122,69 @@ export async function startServer({ directory, port = 0, dev = false }) {
       const entry = library.entries.find(item => item.id === req.params.id);
       if (!entry) throw new UserError('作例が見つかりません。', 404);
       entry.deletedAt = null; entry.updatedAt = new Date().toISOString();
+    }); res.json({ ok: true });
+  });
+  const saveCharacter = async (req, res) => {
+    let data;
+    try { data = JSON.parse(req.body.data); } catch { throw new UserError('人物・キャラのデータを読み込めません。'); }
+    const original = req.params.id ? store.state.characters.find(character => character.id === req.params.id) : null;
+    if (req.params.id && !original) throw new UserError('人物・キャラが見つかりません。', 404);
+    const fields = characterFields({ ...original, ...data });
+    const keepIds = data.keepImageIds ?? [];
+    if (!Array.isArray(keepIds) || keepIds.length > 24) throw new UserError('画像の指定が正しくありません。');
+    const existingMap = new Map((original?.images ?? []).map(asset => [asset.id, asset]));
+    const kept = keepIds.map(id => existingMap.get(id)).filter(Boolean);
+    const keptMap = new Map(kept.map(asset => [asset.id, asset]));
+    const dimensions = Array.isArray(data.dimensions) ? data.dimensions : [];
+    const files = req.files ?? [];
+    const mediaFiles = files.filter(file => file.fieldname === 'images');
+    if (files.some(file => file.fieldname !== 'images' && !/^poster-\d+$/.test(file.fieldname))) throw new UserError('素材の項目が正しくありません。');
+    const uploaded = [];
+    for (const [index, file] of mediaFiles.entries()) {
+      const asset = await store.saveMedia(file, dimensions[index] ?? {});
+      const posters = files.filter(item => item.fieldname === `poster-${index}`);
+      if (posters.length > 1 || (posters.length && asset.kind !== 'video')) throw new UserError('サムネイルの指定が正しくありません。');
+      if (posters[0]) asset.posterUrl = (await store.saveMedia(posters[0], {}, true)).url;
+      uploaded.push(asset);
+    }
+    const images = [];
+    const addUnique = asset => { if (asset && !images.some(item => item.id === asset.id)) images.push(asset); };
+    if (Array.isArray(data.imageOrder) && data.imageOrder.length <= 40) {
+      for (const slot of data.imageOrder) {
+        if (slot && typeof slot.existingId === 'string') addUnique(keptMap.get(slot.existingId));
+        else if (slot && Number.isInteger(slot.newIndex) && slot.newIndex >= 0 && slot.newIndex < uploaded.length) addUnique(uploaded[slot.newIndex]);
+      }
+      for (const asset of kept) addUnique(asset);
+      for (const asset of uploaded) addUnique(asset);
+    } else {
+      for (const asset of kept) addUnique(asset);
+      for (const asset of uploaded) addUnique(asset);
+    }
+    if (images.length > 16) throw new UserError('参照画像は16件まで保存できます。');
+    const now = new Date().toISOString();
+    const character = await store.mutate(library => {
+      const result = { ...fields, id: original?.id ?? randomUUID(), images, createdAt: original?.createdAt ?? now, updatedAt: now };
+      if (original) library.characters[library.characters.findIndex(item => item.id === original.id)] = result;
+      else library.characters.unshift(result);
+      return result;
+    });
+    res.status(original ? 200 : 201).json(character);
+  };
+  app.post('/api/characters', withUpload(upload.any(), saveCharacter));
+  app.patch('/api/characters/:id', withUpload(upload.any(), saveCharacter));
+  app.patch('/api/characters/:id/favorite', async (req, res) => {
+    const result = await store.mutate(library => {
+      const character = library.characters.find(item => item.id === req.params.id);
+      if (!character) throw new UserError('人物・キャラが見つかりません。', 404);
+      character.favorite = req.body.favorite === true; character.updatedAt = new Date().toISOString(); return character;
+    }); res.json(result);
+  });
+  app.delete('/api/characters/:id', async (req, res) => {
+    await store.mutate(library => {
+      const exists = library.characters.some(item => item.id === req.params.id);
+      if (!exists) throw new UserError('人物・キャラが見つかりません。', 404);
+      library.characters = library.characters.filter(item => item.id !== req.params.id);
+      library.entries.forEach(entry => { entry.characterIds = (entry.characterIds || []).filter(id => id !== req.params.id); });
     }); res.json({ ok: true });
   });
   app.post('/api/notes', async (req, res) => {
@@ -164,7 +236,10 @@ export async function startServer({ directory, port = 0, dev = false }) {
     archive.on('error', next);
     archive.pipe(res);
     archive.append(JSON.stringify(snapshot, null, 2), { name: 'library.json' });
-    const urls = new Set(snapshot.entries.flatMap(entry => [...entry.images, ...entry.references]).flatMap(asset => [asset.url, asset.posterUrl]).filter(url => typeof url === 'string' && mediaPath.test(url)));
+    const urls = new Set([
+      ...snapshot.entries.flatMap(entry => [...entry.images, ...entry.references]),
+      ...(snapshot.characters || []).flatMap(character => character.images || []),
+    ].flatMap(asset => [asset.url, asset.posterUrl]).filter(url => typeof url === 'string' && mediaPath.test(url)));
     res.once('close', () => { if (!res.writableEnded) archive.abort(); });
     archive.on('warning', next);
     for (const url of urls) archive.file(path.join(directory, url.slice(1)), { name: url.slice(1) });

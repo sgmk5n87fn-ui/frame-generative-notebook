@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, BookOpen, Check, Columns2, Copy, CornerDownRight, Edit3, Expand, GitBranch, RotateCcw, Star, Trash2, X, Image as ImageIcon, Film, Download } from 'lucide-react';
-import type { Asset, Entry, Library, Notice } from '../types';
+import { ArrowLeft, ArrowRight, BookOpen, Check, Columns2, Copy, CornerDownRight, Edit3, Expand, GitBranch, RotateCcw, Star, Trash2, X, Image as ImageIcon, Film, Download, UserRound } from 'lucide-react';
+import type { Asset, Character, Entry, Library, Notice } from '../types';
 import { bytesLabel, longDate, statusLabels } from '../types';
 import { EntryImage, AssetPreview, MediaViewer, IconButton, Modal, SourceLink, Tags, useDialogFocus } from './UI';
 import { assetKind, entryKind, durationLabel, videoSettingsLabels } from '../media';
 
-export function Details({ entry, library, onClose, onEdit, onDuplicate, onFavorite, onDelete, onRestore, onCompare, onInsight, onSelect, notice }: {
+export function Details({ entry, library, onClose, onEdit, onDuplicate, onFavorite, onDelete, onRestore, onCompare, onInsight, onSelect, onSelectCharacter, notice }: {
   entry: Entry; library: Library; onClose: () => void; onEdit: () => void; onDuplicate: () => void;
   onFavorite: () => void; onDelete: () => void; onRestore: () => void; onCompare: () => void;
-  onInsight: () => void; onSelect: (id: string) => void; notice: Notice;
+  onInsight: () => void; onSelect: (id: string) => void; onSelectCharacter: (id: string) => void; notice: Notice;
 }) {
   const [imageIndex, setImageIndex] = useState(0);
   const [lightbox, setLightbox] = useState<Asset | null>(null);
@@ -17,6 +17,7 @@ export function Details({ entry, library, onClose, onEdit, onDuplicate, onFavori
   useDialogFocus(panel, onClose);
   useEffect(() => { setImageIndex(0); setLightbox(null); }, [entry.id]);
   const collection = library.collections.find(item => item.id === entry.collectionId);
+  const characters = (entry.characterIds || []).map(id => library.characters.find(character => character.id === id)).filter((character): character is Character => Boolean(character));
   const parent = library.entries.find(item => item.id === entry.parentId && !item.deletedAt);
   const children = library.entries.filter(item => item.parentId === entry.id && !item.deletedAt);
   const relatedNotes = library.notes.filter(note => note.relatedIds.includes(entry.id));
@@ -36,6 +37,7 @@ export function Details({ entry, library, onClose, onEdit, onDuplicate, onFavori
           <h2>{entry.title}</h2><div className="detail-meta"><span>{entry.model || 'モデル未設定'}</span><span>·</span><span>{collection?.name || '未整理'}</span></div><Tags values={entry.tags} limit={40} />
           {entry.sourceKind === 'sample' && <div className="sample-disclaimer">表示確認用の写真素材です。下のプロンプトは使い方の例として作成したもので、この写真を生成したものではありません。</div>}
           {entry.deletedAt ? <div className="detail-main-actions"><button className="button primary" onClick={onRestore}><RotateCcw size={16} />作例を復元</button><button className="button danger-ghost" onClick={onDelete}><Trash2 size={16} />完全に削除</button></div> : <div className="detail-main-actions"><button className="button primary" onClick={() => { pausePlayback(); onDuplicate(); }}><GitBranch size={16} />複製して試す</button><button className="button" onClick={() => { pausePlayback(); onEdit(); }}><Edit3 size={16} />編集</button></div>}
+          {characters.length > 0 && <section className="detail-section"><h3>登場する人物・キャラ</h3><div className="detail-character-links">{characters.map(character => <button key={character.id} className="character-link-pill" onClick={() => { pausePlayback(); onSelectCharacter(character.id); }}><span className="character-chip-avatar">{character.images[0] ? <AssetPreview asset={character.images[0]} title={character.name} /> : <UserRound size={14} />}</span><span><strong>{character.name}</strong>{character.summary && <small>{character.summary}</small>}</span><ArrowRight size={14} /></button>)}</div></section>}
           <section className="detail-section"><div className="section-heading"><h3>プロンプト</h3><button className="text-button" onClick={copy} disabled={!entry.prompt}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'コピー済み' : 'コピー'}</button></div><div className={`prompt-display ${!entry.prompt ? 'muted' : ''}`}>{entry.prompt || 'プロンプトはまだ記録されていません。'}</div></section>
           {entry.negativePrompt && <section className="detail-section"><h3>ネガティブプロンプト</h3><div className="prompt-display">{entry.negativePrompt}</div></section>}
           {entryKind(entry) === 'video' && videoSettingsLabels(entry.videoSettings).length > 0 && <section className="detail-section"><h3>動画の生成条件</h3><div className="video-condition-tags">{videoSettingsLabels(entry.videoSettings).map(label => <span key={label}>{label}</span>)}</div></section>}

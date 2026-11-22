@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import { createWriteStream, constants } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
-import { UserError, cleanText, entryFields, noteFields } from './store.mjs';
+import { UserError, cleanText, entryFields, characterFields, noteFields } from './store.mjs';
 import { BACKUP_LIMIT, VIDEO_LIMIT, IMAGE_LIMIT, mediaPath, imagePath, inspectFile } from './media.mjs';
 import { samplePictures } from './samples.mjs';
 
@@ -32,7 +32,7 @@ export async function restoreBackup(filename, store, stagingRoot) {
     let incoming;
     try { incoming = JSON.parse(await fs.readFile(path.join(working, 'library.json'), 'utf8')); }
     catch { throw new UserError('バックアップのライブラリ情報を読み込めません。'); }
-    if (![1, 2].includes(incoming.schemaVersion) || !Array.isArray(incoming.entries) || !Array.isArray(incoming.notes) || !Array.isArray(incoming.collections) || incoming.entries.length > 50000 || incoming.notes.length > 50000 || incoming.collections.length > 50000) throw new UserError('対応していないバックアップ形式です。');
+    if (![1, 2, 3].includes(incoming.schemaVersion) || !Array.isArray(incoming.entries) || !Array.isArray(incoming.notes) || !Array.isArray(incoming.collections) || (incoming.schemaVersion >= 3 && !Array.isArray(incoming.characters)) || (incoming.characters !== undefined && !Array.isArray(incoming.characters)) || incoming.entries.length > 50000 || incoming.notes.length > 50000 || incoming.collections.length > 50000 || (incoming.characters?.length ?? 0) > 50000) throw new UserError('対応していないバックアップ形式です。');
     const ids = new Set();
     const validId = id => { if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(id) || ids.has(id)) throw new UserError('バックアップのIDが正しくありません。'); ids.add(id); return id; };
     const safeDate = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : new Date().toISOString();
@@ -66,6 +66,14 @@ export async function restoreBackup(filename, store, stagingRoot) {
       return restored;
     };
     const collections = incoming.collections.map(collection => ({ id: validId(collection.id), name: cleanText(collection.name, 80), color: 'sage' }));
+    const restoredCharacters = [];
+    for (const character of incoming.characters ?? []) {
+      if (!character || typeof character !== 'object' || !Array.isArray(character.images) || character.images.length > 16) throw new UserError('人物・キャラの素材件数が正しくありません。');
+      const images = [];
+      for (const asset of character.images) images.push(await assetFor(asset, false));
+      const fields = characterFields(character);
+      restoredCharacters.push({ ...fields, id: validId(character.id), images, createdAt: safeDate(character.createdAt), updatedAt: safeDate(character.updatedAt) });
+    }
     const restoredEntries = [];
     for (const entry of incoming.entries) {
       if (!Array.isArray(entry.images) || entry.images.length > 16 || !Array.isArray(entry.references) || entry.references.length > 8) throw new UserError('素材の件数が正しくありません。');
@@ -80,15 +88,18 @@ export async function restoreBackup(filename, store, stagingRoot) {
     // Copy verified files only after the entire archive and all records pass validation.
     return await store.mutate(async library => {
       for (const url of checked.keys()) await fs.copyFile(path.join(working, url.slice(1)), path.join(store.directory, url.slice(1)), constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; });
-      let addedEntries = 0; let addedNotes = 0;
+      let addedEntries = 0; let addedNotes = 0; let addedCharacters = 0;
       for (const collection of collections) if (!library.collections.some(item => item.id === collection.id)) library.collections.push(collection);
+      for (const character of restoredCharacters) if (!library.characters.some(item => item.id === character.id)) { library.characters.push(character); addedCharacters++; }
       for (const entry of restoredEntries) if (!library.entries.some(item => item.id === entry.id)) { library.entries.push(entry); addedEntries++; }
       for (const note of notes) if (!library.notes.some(item => item.id === note.id)) { library.notes.push(note); addedNotes++; }
+      const validCharacterIds = new Set(library.characters.map(character => character.id));
       for (const entry of library.entries) {
         if (entry.collectionId && !library.collections.some(item => item.id === entry.collectionId)) entry.collectionId = '';
         if (entry.parentId && !library.entries.some(item => item.id === entry.parentId)) entry.parentId = '';
+        entry.characterIds = (entry.characterIds || []).filter(id => validCharacterIds.has(id));
       }
-      return { addedEntries, addedNotes };
+      return { addedEntries, addedNotes, addedCharacters };
     });
   } catch (error) {
     if (error instanceof UserError || ['ENOSPC', 'EACCES', 'EROFS'].includes(error.code)) throw error;
