@@ -17,7 +17,8 @@
     "test:character:ui": "node tests/character-ui.mjs",
     "test:desktop": "node tests/desktop.mjs --packaged",
     "test:video:ui": "node tests/video-ui.mjs",
-    "test:video:desktop": "node tests/video-ui.mjs --desktop"
+    "test:video:desktop": "node tests/video-ui.mjs --desktop",
+    "screenshots": "node scripts/screenshots.mjs"
   },
   "dependencies": {
     "archiver": "^8.0.0",
