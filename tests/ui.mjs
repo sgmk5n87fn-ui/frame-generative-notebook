@@ -10,7 +10,7 @@ import { startServer } from '../server/index.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'frame-ui-'));
 const app = await startServer({ directory });
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = await chromium.launch({ ...(process.env.FRAME_CHROME ? { executablePath: process.env.FRAME_CHROME } : { channel: 'chrome' }), headless: true });
 const context = await browser.newContext({ viewport: { width: 1480, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
 const page = await context.newPage();
 const errors = [];

@@ -3,36 +3,77 @@ import fs from 'node:fs/promises';
 import { createWriteStream, constants } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
-import { UserError, cleanText, entryFields, characterFields, noteFields } from './store.mjs';
+import { UserError, cleanText, pinVersions, entryFields, characterFields, noteFields } from './store.mjs';
 import { BACKUP_LIMIT, VIDEO_LIMIT, IMAGE_LIMIT, mediaPath, imagePath, inspectFile } from './media.mjs';
 import { samplePictures } from './samples.mjs';
 
-export async function restoreBackup(filename, store, stagingRoot) {
-  const working = await fs.mkdtemp(path.join(stagingRoot, 'restore-'));
-  let zip;
+import { JSON_LIMIT, digest } from './export.mjs';
+
+async function extract(filename, working, names, number) {
+  const zip = await yauzl.openPromise(filename, { lazyEntries: true, autoClose: false, validateEntrySizes: true, strictFileNames: true });
+  const local = new Set();
+  let total = 0;
+  const metadata = path.join(working, 'library-' + number);
+  let header;
   try {
-    zip = await yauzl.openPromise(filename, { lazyEntries: true, autoClose: false, validateEntrySizes: true, strictFileNames: true });
-    const entries = []; const names = new Set(); let total = 0;
     for await (const entry of zip.eachEntry()) {
+      const name = entry.fileName;
       total += entry.uncompressedSize;
-      if (total > BACKUP_LIMIT || entry.uncompressedSize > (entry.fileName === 'library.json' ? 32 * 1024 * 1024 : VIDEO_LIMIT) || names.size >= 100000) throw new UserError('バックアップの展開サイズが上限を超えています（合計16GB・1ファイル1GBまで）。');
-      if (names.has(entry.fileName)) throw new UserError('バックアップ内のファイル名が重複しています。');
-      names.add(entry.fileName);
-      if (entry.fileName === 'library.json' || mediaPath.test(`/${entry.fileName}`)) {
-        if (((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000) throw new UserError('バックアップ内のリンクには対応していません。');
-        entries.push(entry);
+      const max = name === 'library.json' ? JSON_LIMIT : name === 'frame.json' ? 4096 : VIDEO_LIMIT;
+      if (total > BACKUP_LIMIT || entry.uncompressedSize > max || local.size >= 100000) throw new UserError('バックアップの展開サイズが上限を超えています。');
+      if (local.has(name)) throw new UserError('バックアップ内のファイル名が重複しています。');
+      local.add(name);
+      if (name !== 'library.json' && name !== 'frame.json' && !mediaPath.test('/' + name)) continue;
+      if (((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000) throw new UserError('バックアップ内のリンクには対応していません。');
+      if (name === 'frame.json') {
+        const chunks = [];
+        for await (const chunk of await zip.openReadStreamPromise(entry)) chunks.push(chunk);
+        header = JSON.parse(Buffer.concat(chunks));
+        continue;
       }
+      if (names.has(name)) throw new UserError('同じ素材を含むZIPが複数選択されています。');
+      const target = name === 'library.json' ? metadata : path.join(working, name);
+      await pipeline(await zip.openReadStreamPromise(entry), createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+      if (name !== 'library.json') names.add(name);
     }
-    if (!names.has('library.json')) throw new UserError('バックアップにライブラリ情報がありません。');
+    const hasMetadata = local.has('library.json');
+    if (!header && hasMetadata) return { id: 'legacy', index: 0, count: 1, metadata };
+    if (!header || typeof header.id !== 'string' || !Number.isInteger(header.index) || !Number.isInteger(header.count) ||
+        header.index < 0 || header.index >= header.count || hasMetadata !== (header.index === 0)) throw new UserError('分割ZIPの構成が正しくありません。');
+    if (hasMetadata && digest(await fs.readFile(metadata)) !== header.hash) throw new UserError('管理情報のチェックサムが一致しません。');
+    return { ...header, metadata };
+  } finally { zip.close(); }
+}
+
+export async function restoreBackup(filenames, store, stagingRoot, verifyOnly = false) {
+  const working = await fs.mkdtemp(path.join(stagingRoot, 'restore-'));
+  try {
+    const names = new Set();
+    const sets = new Map();
     await fs.mkdir(path.join(working, 'media'), { mode: 0o700 });
-    for (const entry of entries) {
-      const stream = await zip.openReadStreamPromise(entry);
-      await pipeline(stream, createWriteStream(path.join(working, entry.fileName), { flags: 'wx', mode: 0o600 }));
+    for (const [i, filename] of filenames.entries()) {
+      const part = await extract(filename, working, names, i);
+      if (!sets.has(part.id)) sets.set(part.id, new Map());
+      const parts = sets.get(part.id);
+      if (parts.has(part.index)) throw new UserError('同じ分割ZIPが選択されています。');
+      parts.set(part.index, part);
     }
+    const manifests = [];
+    for (const parts of sets.values()) {
+      const head = parts.get(0);
+      if (!head || head.count !== parts.size || [...parts.values()].some(part => part.hash !== head.hash || part.count !== head.count))
+        throw new UserError('分割ZIPが揃っていません。すべてのパートを選択してください。');
+      manifests.push(head);
+    }
+    const chosen = manifests.find(m => m.incremental) ?? manifests[0];
+    if (manifests.length !== (chosen.incremental ? 2 : 1) || manifests.filter(m => m.incremental).length > 1)
+      throw new UserError('フルバックアップ一式と、必要なら差分一式を選んでください。');
+    if (chosen.incremental && !manifests.some(m => !m.incremental && m.id === chosen.baseId))
+      throw new UserError('この差分を作成したときのフルバックアップが必要です。');
     let incoming;
-    try { incoming = JSON.parse(await fs.readFile(path.join(working, 'library.json'), 'utf8')); }
+    try { incoming = JSON.parse(await fs.readFile(chosen.metadata, 'utf8')); }
     catch { throw new UserError('バックアップのライブラリ情報を読み込めません。'); }
-    if (![1, 2, 3].includes(incoming.schemaVersion) || !Array.isArray(incoming.entries) || !Array.isArray(incoming.notes) || !Array.isArray(incoming.collections) || (incoming.schemaVersion >= 3 && !Array.isArray(incoming.characters)) || (incoming.characters !== undefined && !Array.isArray(incoming.characters)) || incoming.entries.length > 50000 || incoming.notes.length > 50000 || incoming.collections.length > 50000 || (incoming.characters?.length ?? 0) > 50000) throw new UserError('対応していないバックアップ形式です。');
+    if (![1, 2, 3, 4].includes(incoming.schemaVersion) || !Array.isArray(incoming.entries) || !Array.isArray(incoming.notes) || !Array.isArray(incoming.collections) || (incoming.schemaVersion >= 3 && !Array.isArray(incoming.characters)) || (incoming.characters !== undefined && !Array.isArray(incoming.characters)) || incoming.entries.length > 50000 || incoming.notes.length > 50000 || incoming.collections.length > 50000 || (incoming.characters?.length ?? 0) > 50000) throw new UserError('対応していないバックアップ形式です。');
     const ids = new Set();
     const validId = id => { if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(id) || ids.has(id)) throw new UserError('バックアップのIDが正しくありません。'); ids.add(id); return id; };
     const safeDate = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : new Date().toISOString();
@@ -66,13 +107,19 @@ export async function restoreBackup(filename, store, stagingRoot) {
       return restored;
     };
     const collections = incoming.collections.map(collection => ({ id: validId(collection.id), name: cleanText(collection.name, 80), color: 'sage' }));
+    async function readVersion(value, id, version) {
+      if (!Array.isArray(value.images) || value.images.length > 16) throw new UserError('人物・キャラの素材件数が正しくありません。');
+      const images = [];
+      for (const asset of value.images) images.push({ ...await assetFor(asset, false), role: cleanText(asset.role, 60) });
+      return { ...characterFields(value), id, images, version, change: cleanText(value.change, 400),
+        createdAt: safeDate(value.createdAt), updatedAt: safeDate(value.updatedAt) };
+    }
     const restoredCharacters = [];
     for (const character of incoming.characters ?? []) {
-      if (!character || typeof character !== 'object' || !Array.isArray(character.images) || character.images.length > 16) throw new UserError('人物・キャラの素材件数が正しくありません。');
-      const images = [];
-      for (const asset of character.images) images.push(await assetFor(asset, false));
-      const fields = characterFields(character);
-      restoredCharacters.push({ ...fields, id: validId(character.id), images, createdAt: safeDate(character.createdAt), updatedAt: safeDate(character.updatedAt) });
+      const id = validId(character.id);
+      const history = [];
+      for (const version of character.history ?? []) history.push(await readVersion(version, id, history.length + 1));
+      restoredCharacters.push({ ...await readVersion(character, id, history.length + 1), history });
     }
     const restoredEntries = [];
     for (const entry of incoming.entries) {
@@ -81,28 +128,46 @@ export async function restoreBackup(filename, store, stagingRoot) {
       for (const asset of entry.images) images.push(await assetFor(asset, entry.sourceKind === 'sample'));
       for (const asset of entry.references) references.push(await assetFor(asset, false));
       const fields = entryFields(entry);
+      fields.characterVersions = pinVersions(fields.characterIds, entry.characterVersions, restoredCharacters);
       if (images.some(asset => asset.kind === 'video')) fields.mediaType = 'video';
       restoredEntries.push({ ...fields, id: validId(entry.id), images, references, createdAt: safeDate(entry.createdAt), updatedAt: safeDate(entry.updatedAt), deletedAt: entry.deletedAt ? safeDate(entry.deletedAt) : null });
     }
-    const notes = incoming.notes.map(note => ({ ...noteFields(note, { entries: restoredEntries }), id: validId(note.id), createdAt: safeDate(note.createdAt), updatedAt: safeDate(note.updatedAt), isSample: note.isSample === true }));
-    // Copy verified files only after the entire archive and all records pass validation.
+    const entryIds = new Set(restoredEntries.map(item => item.id));
+    const notes = incoming.notes.map(note => ({ ...noteFields(note, { entryIds }), id: validId(note.id), createdAt: safeDate(note.createdAt), updatedAt: safeDate(note.updatedAt), isSample: note.isSample === true }));
+    if (verifyOnly) return { verified: true, files: checked.size };
     return await store.mutate(async library => {
-      for (const url of checked.keys()) await fs.copyFile(path.join(working, url.slice(1)), path.join(store.directory, url.slice(1)), constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; });
-      let addedEntries = 0; let addedNotes = 0; let addedCharacters = 0;
-      for (const collection of collections) if (!library.collections.some(item => item.id === collection.id)) library.collections.push(collection);
-      for (const character of restoredCharacters) if (!library.characters.some(item => item.id === character.id)) { library.characters.push(character); addedCharacters++; }
-      for (const entry of restoredEntries) if (!library.entries.some(item => item.id === entry.id)) { library.entries.push(entry); addedEntries++; }
-      for (const note of notes) if (!library.notes.some(item => item.id === note.id)) { library.notes.push(note); addedNotes++; }
-      const validCharacterIds = new Set(library.characters.map(character => character.id));
-      for (const entry of library.entries) {
-        if (entry.collectionId && !library.collections.some(item => item.id === entry.collectionId)) entry.collectionId = '';
-        if (entry.parentId && !library.entries.some(item => item.id === entry.parentId)) entry.parentId = '';
-        entry.characterIds = (entry.characterIds || []).filter(id => validCharacterIds.has(id));
+      store.stats = null;
+      for (const url of checked.keys()) {
+        const target = path.join(store.directory, url.slice(1));
+        await fs.copyFile(path.join(working, url.slice(1)), target, constants.COPYFILE_EXCL).catch(async error => {
+          if (error.code !== 'EEXIST') throw error;
+          if ((await inspectFile(target))?.hash !== checked.get(url).hash) throw new UserError('保存先に破損した素材があります。');
+        });
       }
+      store.stats = null;
+      function merge(kind, items) {
+        const seen = new Set(library[kind].map(item => item.id));
+        const added = items.filter(item => !seen.has(item.id));
+        library[kind] = [...library[kind], ...added];
+        return added.length;
+      }
+      merge('collections', collections);
+      const addedCharacters = merge('characters', restoredCharacters);
+      const validCharacters = new Set(library.characters.map(item => item.id));
+      const validCollections = new Set(library.collections.map(item => item.id));
+      const validEntries = new Set([...library.entries, ...restoredEntries].map(item => item.id));
+      for (const entry of restoredEntries) {
+        if (!validCollections.has(entry.collectionId)) entry.collectionId = '';
+        if (!validEntries.has(entry.parentId)) entry.parentId = '';
+        entry.characterIds = entry.characterIds.filter(id => validCharacters.has(id));
+        entry.characterVersions = pinVersions(entry.characterIds, entry.characterVersions, library.characters);
+      }
+      const addedEntries = merge('entries', restoredEntries);
+      const addedNotes = merge('notes', notes);
       return { addedEntries, addedNotes, addedCharacters };
     });
   } catch (error) {
     if (error instanceof UserError || ['ENOSPC', 'EACCES', 'EROFS'].includes(error.code)) throw error;
     throw new UserError('ZIPを読み込めません。破損していないFrameのバックアップを選んでください。');
-  } finally { zip?.close(); await fs.rm(working, { recursive: true, force: true }); }
+  } finally { await fs.rm(working, { recursive: true, force: true }); }
 }

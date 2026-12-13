@@ -128,7 +128,7 @@ test('同時の保存を失わず、外部オリジンからの書き込みを�
   assert.equal(library.entries.filter(entry => entry.title.startsWith('同時保存')).length, 12);
   const { response } = await app.request('/collections', 'POST', { name: '外部の操作' }, { Origin: 'https://example.com' });
   assert.equal(response.status, 403);
-  const onDisk = JSON.parse(await fs.readFile(path.join(app.directory, 'library.json'), 'utf8'));
+  const onDisk = app.store.database.load();
   assert.equal(onDisk.entries.length, library.entries.length);
 });
 
@@ -151,4 +151,64 @@ test('破損したライブラリを空データで上書きしない', async ()
     await assert.rejects(startServer({ directory }), /元のファイルは保持/);
     assert.equal(await fs.readFile(file, 'utf8'), '{ broken');
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('v3 JSONから一度だけ移行し、差分取得とブロックを保存する', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'legacy-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const original = JSON.stringify({ schemaVersion: 3, entries: [], notes: [], characters: [], collections: [], settings: { samplesHidden: true } });
+  await fs.writeFile(path.join(dir, 'library.json'), original);
+  const app = await startServer({ directory: dir });
+  const base = 'http://127.0.0.1:' + app.port + '/api';
+  const revision = app.store.revision;
+  const blocks = [{ label: '表情', text: '笑顔' }, { label: '照明', text: '逆光' }];
+  const result = await fetch(base + '/entries', { method: 'POST', body: entryForm({ blocks }, false) });
+  const entry = await result.json();
+  const delta = await (await fetch(base + '/library?since=' + revision)).json();
+  assert.equal(delta.entries, undefined);
+  assert.deepEqual(delta.changes.entries.updated, [entry]);
+  assert.equal(entry.prompt, '笑顔\n逆光');
+  await app.close();
+  assert.equal(await fs.readFile(path.join(dir, 'library.json'), 'utf8'), original);
+  const next = await startServer({ directory: dir });
+  try { assert.deepEqual(next.store.state.entries[0].blocks, blocks); } finally { await next.close(); }
+});
+
+test('WebPキャッシュを生成し、ゴミ箱と使用中の原本は削除させない', async t => {
+  const app = await fixture(t);
+  const form = entryForm({}, false);
+  form.append('images', new Blob([await fs.readFile(new URL('../public/samples/portrait.jpg', import.meta.url))]), 'portrait.jpg');
+  const entry = (await app.request('/entries', 'POST', form)).data;
+  const name = entry.images[0].url.slice(7);
+  for (const size of [512, 1536]) {
+    const thumb = await app.request('/preview/' + size + '/' + name);
+    assert.equal(thumb.response.headers.get('content-type'), 'image/webp');
+  }
+  const backup = unzipSync(new Uint8Array((await app.request('/backup')).data));
+  assert.ok(!Object.keys(backup).some(key => key.endsWith('.webp')));
+  await app.request('/entries/' + entry.id, 'DELETE');
+  assert.deepEqual((await app.request('/media/unused')).data, []);
+  assert.equal((await app.request('/media/clean', 'POST', { names: [name] })).response.status, 409);
+  await app.request('/entries/' + entry.id + '?permanent=1', 'DELETE');
+  assert.equal((await app.request('/media/unused')).data[0].name, name);
+  assert.equal((await app.request('/media/clean', 'POST', { names: [name] })).response.status, 200);
+  assert.equal((await app.request('/storage')).data.mediaCount, 0);
+});
+
+test('分割バックアップの順不同での復元・不足検出・管理情報の破損検出', async t => {
+  const app = await fixture(t);
+  const target = await fixture(t);
+  const entry = (await app.request('/entries', 'POST', entryForm())).data;
+  const archive = unzipSync(new Uint8Array((await app.request('/backup')).data));
+  const header = JSON.parse(Buffer.from(archive['frame.json']).toString());
+  const media = entry.images[0].url.slice(1);
+  const part = (index, files) => new Blob([zipSync({ ...files, 'frame.json': strToU8(JSON.stringify({ ...header, index, count: 2 })) })]);
+  const form = new FormData();
+  form.append('backup', part(1, { [media]: archive[media] }), '2.zip');
+  assert.equal((await target.request('/restore', 'POST', form)).response.status, 400);
+  form.append('backup', part(0, { 'library.json': archive['library.json'] }), '1.zip');
+  assert.equal((await target.request('/restore', 'POST', form)).data.addedEntries, 1);
+  archive['library.json'] = strToU8('{}');
+  form.set('backup', new Blob([zipSync(archive)]), 'corrupt.zip');
+  assert.match((await target.request('/restore', 'POST', form)).data.error, /チェックサム/);
 });

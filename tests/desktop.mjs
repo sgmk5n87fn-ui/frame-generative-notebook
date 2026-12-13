@@ -24,7 +24,7 @@ try {
   await editor.getByRole('button', { name: '作例を保存', exact: true }).click();
   await expect(page.locator('.detail-panel h2')).toHaveText('デスクトップでの保存確認');
   await instance.close(); instance = null;
-  await fs.access(path.join(directory, 'library.json'));
+  await fs.access(path.join(directory, 'library.sqlite'));
   await assert.rejects(fs.access(path.join(directory, '.frame-lock')));
   instance = await _electron.launch(options);
   page = await instance.firstWindow();

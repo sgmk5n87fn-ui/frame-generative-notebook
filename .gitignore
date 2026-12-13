@@ -17,3 +17,4 @@ library.before-video.json
 library.before-characters.json
 .frame-lock
 Frame-backup-*.zip
+library.sqlite*

@@ -157,18 +157,19 @@ test('人物・キャラと参照画像をZIPでバックアップ・復元で�
   assert.equal(JSON.stringify((await app.request('/library')).data.characters), before);
 });
 
-test('v2ライブラリとv2バックアップをv3へ安全に移行し、不正入力を拒否する', async t => {
+test('v2ライブラリとv2バックアップをSQLiteへ安全に移行し、不正入力を拒否する', async t => {
   const app = await fixture(t);
   const legacyV2 = structuredClone(app.store.state);
   legacyV2.schemaVersion = 2;
   delete legacyV2.characters;
   legacyV2.entries.forEach(entry => { delete entry.characterIds; });
   await app.close();
+  await fs.unlink(path.join(app.directory, 'library.sqlite'));
   await fs.writeFile(path.join(app.directory, 'library.json'), JSON.stringify(legacyV2));
 
   const reopened = await startServer({ directory: app.directory });
   try {
-    assert.equal(reopened.store.state.schemaVersion, 3);
+    assert.equal(reopened.store.state.schemaVersion, 4);
     assert.deepEqual(reopened.store.state.characters, []);
     assert.ok(reopened.store.state.entries.every(entry => Array.isArray(entry.characterIds)));
     assert.equal(JSON.parse(await fs.readFile(path.join(app.directory, 'library.before-characters.json'), 'utf8')).schemaVersion, 2);
@@ -188,4 +189,39 @@ test('v2ライブラリとv2バックアップをv3へ安全に移行し、不�
   badImage.append('data', JSON.stringify({ name: '壊れ画像テスト' }));
   badImage.append('images', new Blob(['not an image']), 'bad.png');
   assert.equal((await target.request('/characters', 'POST', badImage)).response.status, 400);
+});
+
+test('過去の版・役割・作例の版指定をSQLiteと差分ZIPで維持し、未使用素材から除外する', async t => {
+  const app = await fixture(t);
+  const target = await fixture(t);
+  const initial = (await app.request('/characters', 'POST', characterForm({ roles: ['正面顔'] }, [[imgA, '初版.jpg']]))).data;
+  const plan = (await app.request('/backup/plan', 'POST', {})).data;
+  const full = (await app.request('/backup?id=' + plan.id)).data;
+  await app.request('/backup/base', 'POST', { id: plan.id });
+  const edited = (await app.request('/characters/' + initial.id, 'PATCH',
+    characterForm({ name: '変更後', change: '資料を入れ替え' }, [[imgB, '新版.jpg']]))).data;
+  assert.equal(edited.version, 2);
+  assert.equal(edited.history[0].images[0].role, '正面顔');
+  assert.deepEqual((await app.request('/media/unused')).data, []);
+  const form = new FormData();
+  form.append('data', JSON.stringify({ characterIds: [initial.id], characterVersions: { [initial.id]: 1 },
+    prompt: initial.prompt, keepReferenceIds: [initial.images[0].id] }));
+  const entry = (await app.request('/entries', 'POST', form)).data;
+  assert.equal(entry.references[0].url, initial.images[0].url);
+  assert.equal(app.store.database.load().characters[0].history[0].images[0].role, '正面顔');
+  const diffPlan = (await app.request('/backup/plan', 'POST', { incremental: true })).data;
+  const diff = (await app.request('/backup?id=' + diffPlan.id)).data;
+  const files = unzipSync(new Uint8Array(diff));
+  assert.ok(files[edited.images[0].url.slice(1)]);
+  assert.ok(!files[initial.images[0].url.slice(1)]);
+  const data = new FormData();
+  data.append('backup', new Blob([diff]), 'diff.zip');
+  assert.equal((await target.request('/restore', 'POST', data)).response.status, 400);
+  data.append('backup', new Blob([full]), 'full.zip');
+  assert.equal((await target.request('/restore?check=1', 'POST', data)).data.verified, true);
+  assert.equal(target.store.state.characters.length, 0);
+  assert.equal((await target.request('/restore', 'POST', data)).data.addedCharacters, 1);
+  const restored = target.store.database.load();
+  assert.equal(restored.characters[0].history[0].images[0].role, '正面顔');
+  assert.equal(restored.entries.find(e => e.id === entry.id).characterVersions[initial.id], 1);
 });

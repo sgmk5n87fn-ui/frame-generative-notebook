@@ -19,7 +19,7 @@ try {
     page = await application.firstWindow();
   } else {
     server = await startServer({ directory });
-    browser = await chromium.launch({ channel: 'chrome', headless: true });
+    browser = await chromium.launch({ ...(process.env.FRAME_CHROME ? { executablePath: process.env.FRAME_CHROME } : { channel: 'chrome' }), headless: true });
     page = await browser.newPage({ viewport: { width: 1480, height: 1000 } });
     await page.goto(`http://127.0.0.1:${server.port}`);
   }

@@ -13,13 +13,13 @@ export function InsightCards({ notes, library, onEdit, onNew, onSelect }: { note
   })}<button className="add-insight-card" onClick={onNew}><Plus size={25} strokeWidth={1.4} /><span>新しい知見を記録</span></button></div>;
 }
 
-export function InsightEditor({ note, source, library, onClose, onSaved, notice, onDelete }: { note?: Insight; source?: Entry; library: Library; onClose: () => void; onSaved: () => void; notice: Notice; onDelete?: () => void }) {
+export function InsightEditor({ note, source, sources, library, onClose, onSaved, notice, onDelete }: { note?: Insight; source?: Entry; sources?: Entry[]; library: Library; onClose: () => void; onSaved: () => void; notice: Notice; onDelete?: () => void }) {
   const [title, setTitle] = useState(note?.title || (source ? `${source.title}での気づき` : ''));
   const [content, setContent] = useState(note?.content || source?.observation || '');
   const [status, setStatus] = useState<'hypothesis' | 'verified'>(note?.status || 'hypothesis');
   const [model, setModel] = useState(note?.model || (source?.sourceKind !== 'sample' ? source?.model : '') || '');
   const [tags, setTags] = useState(note?.tags.join(', ') || source?.tags.join(', ') || '');
-  const [relatedIds, setRelated] = useState<string[]>(note?.relatedIds || (source ? [source.id] : []));
+  const [relatedIds, setRelated] = useState<string[]>(note?.relatedIds || sources?.map(entry => entry.id) || (source ? [source.id] : []));
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);

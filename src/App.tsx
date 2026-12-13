@@ -1,3 +1,5 @@
+import { Gallery } from './components/Gallery';
+import { readLibrary, indexEntries } from './library';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownUp, ArrowRight, BookOpen, Check, ChevronDown, Columns2, FolderPlus, HardDrive, ImagePlus, Inbox, LayoutGrid, MoreHorizontal, Plus, Rows3, Search, Settings2, SlidersHorizontal, Sparkles, Star, Trash2, UserRound, Users, X, Film, Image as ImageIcon } from 'lucide-react';
 import type { Character, Entry, Insight, Library, Notice } from './types';
@@ -36,11 +38,12 @@ export default function App() {
   const [editor, setEditor] = useState<EditorConfig | null>(null);
   const [characterEditor, setCharacterEditor] = useState<CharacterEditorConfig | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [characterVersion, setCharacterVersion] = useState<number>();
   const [selectedCharacterId, setSelectedCharacterId] = useState<string | null>(null);
   const [compareMode, setCompareMode] = useState(false);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [showComparison, setShowComparison] = useState(false);
-  const [insightEditor, setInsightEditor] = useState<{ note?: Insight; source?: Entry } | null>(null);
+  const [insightEditor, setInsightEditor] = useState<{ note?: Insight; source?: Entry; sources?: Entry[] } | null>(null);
   const [settings, setSettings] = useState(false);
   const [collectionEditor, setCollectionEditor] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
@@ -55,7 +58,17 @@ export default function App() {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), error ? 6000 : 3400);
   }, []);
-  const refresh = useCallback(async () => { const result = await api<Library>('/library'); setLibrary(result); setLoadError(''); }, []);
+  const snapshot = useRef<Library | null>(null);
+  const pending = useRef(Promise.resolve());
+  const refresh = useCallback(() => {
+    pending.current = pending.current.catch(() => {}).then(async () => {
+      const result = await readLibrary(snapshot.current);
+      snapshot.current = result;
+      setLibrary(result);
+      setLoadError('');
+    });
+    return pending.current;
+  }, []);
   useEffect(() => { refresh().catch(error => setLoadError(errorMessage(error))); }, [refresh]);
   useEffect(() => { localStorage.setItem('frame-layout', layout); }, [layout]);
   useEffect(() => {
@@ -91,7 +104,7 @@ export default function App() {
     catch (error) { notice(errorMessage(error), true); }
   }
   function openEntryDetail(id: string) { setSelectedCharacterId(null); setSelectedId(id); }
-  function openCharacterDetail(id: string) { setSelectedId(null); setSelectedCharacterId(id); }
+  function openCharacterDetail(id: string, version?: number) { setCharacterVersion(version); setSelectedId(null); setSelectedCharacterId(id); }
   function navigate(value: string, nextCharacterFilter = 'all') {
     setNav(value); setQuery(''); setTag('all'); setModel('all'); setStatus('all');
     setCharacterFilter(nextCharacterFilter); setCharacterFavoriteOnly(false); setMediaFilter('all');
@@ -105,14 +118,19 @@ export default function App() {
       return [...previous, id];
     });
   }
-  const active = library?.entries.filter(entry => !entry.deletedAt) || [];
+  const active = useMemo(() => library?.entries.filter(entry => !entry.deletedAt) || [], [library?.entries]);
+  const collectionCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { collectionId } of active) counts.set(collectionId, (counts.get(collectionId) ?? 0) + 1);
+    return counts;
+  }, [active]);
   const allCharacters = library?.characters || [];
   const characterMap = useMemo(() => new Map(allCharacters.map(character => [character.id, character])), [allCharacters]);
   const currentCollection = library?.collections.find(collection => nav === `collection:${collection.id}`);
   const selected = library?.entries.find(entry => entry.id === selectedId);
   const selectedCharacter = allCharacters.find(character => character.id === selectedCharacterId);
   const comparing = compareIds.map(id => library?.entries.find(entry => entry.id === id && !entry.deletedAt)).filter((entry): entry is Entry => Boolean(entry));
-  const models = [...new Set(active.map(entry => entry.model).filter(Boolean))].sort();
+  const models = useMemo(() => [...new Set(active.map(entry => entry.model).filter(Boolean))].sort(), [active]);
   const isEntryView = nav !== 'notes' && nav !== 'characters';
   const scopedEntries = useMemo(() => (library?.entries || []).filter(entry => {
     if (nav === 'trash' ? !entry.deletedAt : entry.deletedAt) return false;
@@ -122,6 +140,7 @@ export default function App() {
     return true;
   }), [library, nav]);
   const typedEntries = useMemo(() => scopedEntries.filter(entry => mediaFilter === 'all' || entryKind(entry) === mediaFilter), [scopedEntries, mediaFilter]);
+  const index = useMemo(() => indexEntries(library?.entries ?? [], characterMap), [library?.entries, characterMap]);
   const entries = useMemo(() => {
     const term = query.toLocaleLowerCase().trim();
     return typedEntries.filter(entry => {
@@ -129,13 +148,10 @@ export default function App() {
       if (model !== 'all' && entry.model !== model) return false;
       if (status !== 'all' && entry.status !== status) return false;
       if (characterFilter !== 'all' && !(entry.characterIds || []).includes(characterFilter)) return false;
-      if (term) {
-        const linkedNames = (entry.characterIds || []).map(id => characterMap.get(id)?.name || '').join(' ');
-        if (![entry.title, entry.prompt, entry.negativePrompt, entry.model, entry.observation, entry.conditions, entry.tags.join(' '), linkedNames, Object.values(entry.videoSettings).join(' ')].join(' ').toLocaleLowerCase().includes(term)) return false;
-      }
+      if (term && !index.get(entry.id)?.includes(term)) return false;
       return true;
     }).sort((a, b) => sort === 'title' ? a.title.localeCompare(b.title, 'ja') : sort === 'oldest' ? a.createdAt.localeCompare(b.createdAt) : b.createdAt.localeCompare(a.createdAt));
-  }, [typedEntries, query, tag, model, status, characterFilter, characterMap, sort]);
+  }, [typedEntries, query, tag, model, status, characterFilter, index, sort]);
   const characters = useMemo(() => {
     const term = query.toLocaleLowerCase().trim();
     return allCharacters.filter(character => {
@@ -205,7 +221,7 @@ export default function App() {
         <button className={nav === 'characters' ? 'active' : ''} title="人物・キャラ" onClick={() => navigate('characters')}><Users size={18} /><span>人物・キャラ</span><em>{allCharacters.length}</em></button>
         <button className={nav === 'notes' ? 'active' : ''} title="知見ノート" onClick={() => navigate('notes')}><BookOpen size={18} /><span>知見ノート</span><em>{library?.notes.length || 0}</em></button>
       </nav>
-      <div className="sidebar-section-label collection-label"><span>コレクション</span><IconButton label="コレクションを追加" onClick={() => setCollectionEditor(true)}><Plus size={15} /></IconButton></div><nav className="collection-nav" aria-label="コレクション">{library?.collections.map(collection => <button key={collection.id} className={nav === `collection:${collection.id}` ? 'active' : ''} onClick={() => navigate(`collection:${collection.id}`)}><span className={`collection-dot ${collection.color}`} /><span>{collection.name}</span><em>{countFor(entry => entry.collectionId === collection.id)}</em></button>)}<button className="new-collection" onClick={() => setCollectionEditor(true)}><Plus size={15} /><span>コレクションを作成</span></button></nav>
+      <div className="sidebar-section-label collection-label"><span>コレクション</span><IconButton label="コレクションを追加" onClick={() => setCollectionEditor(true)}><Plus size={15} /></IconButton></div><nav className="collection-nav" aria-label="コレクション">{library?.collections.map(collection => <button key={collection.id} className={nav === `collection:${collection.id}` ? 'active' : ''} onClick={() => navigate(`collection:${collection.id}`)}><span className={`collection-dot ${collection.color}`} /><span>{collection.name}</span><em>{collectionCounts.get(collection.id) ?? 0}</em></button>)}<button className="new-collection" onClick={() => setCollectionEditor(true)}><Plus size={15} /><span>コレクションを作成</span></button></nav>
       <div className="sidebar-bottom"><button className={`sidebar-utility ${nav === 'trash' ? 'active' : ''}`} title="ゴミ箱" onClick={() => navigate('trash')}><Trash2 size={16} /><span>ゴミ箱</span>{library && <em>{library.entries.filter(entry => entry.deletedAt).length || ''}</em>}</button><button className="sidebar-utility" title="設定とバックアップ" onClick={() => setSettings(true)}><Settings2 size={16} /><span>設定とバックアップ</span></button><div className="local-indicator"><span className="local-dot" /><span>このMacに保存</span><HardDrive size={14} /></div><div className="sidebar-footnote">Your ideas, kept close.</div></div>
     </aside>
     <main className="main-content"><div className="topbar"><div className="breadcrumb">WORKSPACE<span>/</span><span>{nav === 'notes' ? 'INSIGHTS' : nav === 'characters' ? 'CHARACTERS' : 'LIBRARY'}</span></div><div className="topbar-right"><span className="private-label"><span />PERSONAL</span><button className="keyboard-hint" title="検索：⌘ K / 新規追加：⌘ N" onClick={() => searchInput.current?.focus()}>⌘ K</button></div></div>
@@ -220,8 +236,8 @@ export default function App() {
         {isEntryView && <div className="tags-toolbar"><div className="tag-filters"><button className={tag === 'all' ? 'active' : ''} onClick={() => setTag('all')}>すべて<span>{typedEntries.length}</span></button>{availableTags.slice(0, 5).map(([name]) => <button key={name} className={tag === name ? 'active' : ''} onClick={() => setTag(tag === name ? 'all' : name)}>{name}</button>)}{availableTags.length > 5 && <div className="extra-tags"><select aria-label="その他のタグ" value={availableTags.slice(5).some(([name]) => name === tag) ? tag : ''} onChange={event => { if (event.target.value) setTag(event.target.value); }}><option value="">その他のタグ</option>{availableTags.slice(5).map(([name]) => <option key={name} value={name}>{name}</option>)}</select><ChevronDown size={12} /></div>}</div><div className="select-wrap sort-select"><ArrowDownUp size={13} /><select aria-label="並び順" value={sort} onChange={event => setSort(event.target.value)}><option value="newest">作成日の新しい順</option><option value="oldest">作成日の古い順</option><option value="title">タイトル順</option></select><ChevronDown size={12} /></div></div>}
         {nav === 'all' && !hasEntryFilters && active.some(entry => entry.sourceKind === 'sample') && <div className="welcome-banner"><span className="welcome-icon"><Sparkles size={17} /></span><span><strong>あなたの生成ノートへ、ようこそ。</strong><span>表示用サンプルで、保存・比較・知見の流れを試せます。</span></span><button onClick={removeSamples}>使い始める <ArrowRight size={14} /></button></div>}
         {compareMode && isEntryView && nav !== 'trash' && <div className="selection-hint"><Columns2 size={15} />比較したい作例を2〜4件選んでください。<button onClick={() => { setCompareMode(false); setCompareIds([]); }}>キャンセル</button></div>}
-        {nav === 'notes' ? <InsightCards notes={notes} library={library} onEdit={note => setInsightEditor({ note })} onNew={() => setInsightEditor({})} onSelect={openEntryDetail} /> : nav === 'characters' ? <CharacterCards characters={characters} library={library} hasFilters={hasCharacterFilters} onResetFilters={() => { setQuery(''); setTag('all'); setCharacterFavoriteOnly(false); }} onSelect={openCharacterDetail} onFavorite={character => perform(() => api(`/characters/${character.id}/favorite`, { method: 'PATCH', body: JSON.stringify({ favorite: !character.favorite }) }))} onNew={() => setCharacterEditor({})} /> : entries.length ? <div className={`entry-gallery ${layout === 'list' ? 'list-layout' : ''}`}>
-          {entries.map(entry => {
+        {nav === 'notes' ? <InsightCards notes={notes} library={library} onEdit={note => setInsightEditor({ note })} onNew={() => setInsightEditor({})} onSelect={openEntryDetail} /> : nav === 'characters' ? <CharacterCards characters={characters} library={library} hasFilters={hasCharacterFilters} onResetFilters={() => { setQuery(''); setTag('all'); setCharacterFavoriteOnly(false); }} onSelect={openCharacterDetail} onFavorite={character => perform(() => api(`/characters/${character.id}/favorite`, { method: 'PATCH', body: JSON.stringify({ favorite: !character.favorite }) }))} onNew={() => setCharacterEditor({})} /> : entries.length ? <Gallery entries={entries} layout={layout}>
+          {entry => {
             const linkedCharacters = (entry.characterIds || []).map(id => characterMap.get(id)).filter((character): character is Character => Boolean(character));
             return <article className={`entry-card ${compareMode && compareIds.includes(entry.id) ? 'is-selected' : ''}`} key={entry.id}>
               <button className="card-open" onClick={() => compareMode && nav !== 'trash' ? toggleCompare(entry.id) : openEntryDetail(entry.id)} aria-label={compareMode ? `${entry.title}を比較に${compareIds.includes(entry.id) ? '選択解除' : '選択'}` : `${entry.title}の詳細を開く`}>
@@ -230,18 +246,18 @@ export default function App() {
               </button>
               {!compareMode && !entry.deletedAt && <button className={`card-favorite ${entry.favorite ? 'active' : ''}`} aria-label={entry.favorite ? `${entry.title}のお気に入りを解除` : `${entry.title}をお気に入りに追加`} onClick={() => perform(() => api(`/entries/${entry.id}/favorite`, { method: 'PATCH', body: JSON.stringify({ favorite: !entry.favorite }) }))}><Star size={15} fill={entry.favorite ? 'currentColor' : 'none'} /></button>}
             </article>;
-          })}
-        </div> : <div className="empty-state"><div className="empty-icon">{nav === 'trash' ? <Trash2 size={32} strokeWidth={1.3} /> : hasEntryFilters ? <Search size={32} strokeWidth={1.3} /> : <ImagePlus size={32} strokeWidth={1.3} />}</div><h2>{hasEntryFilters ? '条件に合う作例がありません' : nav === 'trash' ? 'ゴミ箱は空です' : nav === 'favorites' ? '好きな一枚を、お気に入りに。' : '最初の作例を、ここから。'}</h2><p>{hasEntryFilters ? 'キーワードや絞り込み条件を変えてみてください。' : nav === 'trash' ? '削除した作例はここに保管されます。' : nav === 'favorites' ? '作例の星マークを押すと、ここに集まります。' : '画像・動画をドロップするか、プロンプトを貼って保存しましょう。'}</p>{hasEntryFilters ? <button className="button" onClick={() => { setQuery(''); setTag('all'); setModel('all'); setStatus('all'); setCharacterFilter('all'); }}>条件をクリア</button> : !['trash', 'favorites'].includes(nav) && <button className="button primary" onClick={() => setEditor({ collectionId: currentCollection?.id, mediaType: mediaFilter === 'video' ? 'video' : 'image' })}><Plus size={17} />作例を追加</button>}</div>}
+          }}
+        </Gallery> : <div className="empty-state"><div className="empty-icon">{nav === 'trash' ? <Trash2 size={32} strokeWidth={1.3} /> : hasEntryFilters ? <Search size={32} strokeWidth={1.3} /> : <ImagePlus size={32} strokeWidth={1.3} />}</div><h2>{hasEntryFilters ? '条件に合う作例がありません' : nav === 'trash' ? 'ゴミ箱は空です' : nav === 'favorites' ? '好きな一枚を、お気に入りに。' : '最初の作例を、ここから。'}</h2><p>{hasEntryFilters ? 'キーワードや絞り込み条件を変えてみてください。' : nav === 'trash' ? '削除した作例はここに保管されます。' : nav === 'favorites' ? '作例の星マークを押すと、ここに集まります。' : '画像・動画をドロップするか、プロンプトを貼って保存しましょう。'}</p>{hasEntryFilters ? <button className="button" onClick={() => { setQuery(''); setTag('all'); setModel('all'); setStatus('all'); setCharacterFilter('all'); }}>条件をクリア</button> : !['trash', 'favorites'].includes(nav) && <button className="button primary" onClick={() => setEditor({ collectionId: currentCollection?.id, mediaType: mediaFilter === 'video' ? 'video' : 'image' })}><Plus size={17} />作例を追加</button>}</div>}
         <footer className="library-footer"><span>{nav === 'notes' ? `${notes.length}件の知見` : nav === 'characters' ? `${characters.length}名の人物・キャラ` : `${entries.length}件の作例`}</span><span>{nav === 'notes' ? '小さな発見を、積み重ねる。' : nav === 'characters' ? '参照画像をドロップ / ⌘ V で貼り付け / ⌘ N で新規追加' : '画像・動画をドロップ / ⌘ V で貼り付け / ⌘ N で新規作例'}</span></footer>
       </>}
       </div>
     </main>
     {compareMode && comparing.length > 0 && !showComparison && <div className="compare-tray"><div className="tray-thumbnails">{comparing.map(entry => <div key={entry.id}><EntryImage entry={entry} /><button aria-label={`${entry.title}を比較から外す`} onClick={() => setCompareIds(ids => ids.filter(id => id !== entry.id))}><X size={11} /></button></div>)}</div><span><strong>{comparing.length}件</strong>を選択中<small>最大4件まで比較できます</small></span><button className="button primary" disabled={comparing.length < 2} onClick={() => { setSelectedId(null); setShowComparison(true); }}><Columns2 size={16} />比較する</button><IconButton label="比較選択を終了" onClick={() => { setCompareMode(false); setCompareIds([]); }}><X size={18} /></IconButton></div>}
-    {selected && library && <Details key={`detail-${selected.id}`} entry={selected} library={library} onClose={() => setSelectedId(null)} onEdit={() => setEditor({ entry: selected })} onDuplicate={() => setEditor({ parent: selected })} onFavorite={() => perform(() => api(`/entries/${selected.id}/favorite`, { method: 'PATCH', body: JSON.stringify({ favorite: !selected.favorite }) }))} onDelete={() => deleteEntry(selected)} onRestore={() => perform(async () => { await api(`/entries/${selected.id}/restore`, { method: 'POST' }); setSelectedId(null); }, '作例を復元しました')} onCompare={() => { toggleCompare(selected.id); setSelectedId(null); }} onInsight={() => setInsightEditor({ source: selected })} onSelect={openEntryDetail} onSelectCharacter={openCharacterDetail} notice={notice} />}
-    {selectedCharacter && library && <CharacterDetails key={`character-${selectedCharacter.id}`} character={selectedCharacter} library={library} onClose={() => setSelectedCharacterId(null)} onEdit={() => setCharacterEditor({ character: selectedCharacter })} onFavorite={() => perform(() => api(`/characters/${selectedCharacter.id}/favorite`, { method: 'PATCH', body: JSON.stringify({ favorite: !selectedCharacter.favorite }) }))} onDelete={() => deleteCharacter(selectedCharacter)} onCreateEntry={() => setEditor({ character: selectedCharacter })} onSelectEntry={openEntryDetail} onFilterEntries={() => navigate('all', selectedCharacter.id)} notice={notice} />}
+    {selected && library && <Details onComparePair={ids => { setSelectedId(null); setCompareIds(ids); setCompareMode(true); setShowComparison(true); }} key={`detail-${selected.id}`} entry={selected} library={library} onClose={() => setSelectedId(null)} onEdit={() => setEditor({ entry: selected })} onDuplicate={() => setEditor({ parent: selected })} onFavorite={() => perform(() => api(`/entries/${selected.id}/favorite`, { method: 'PATCH', body: JSON.stringify({ favorite: !selected.favorite }) }))} onDelete={() => deleteEntry(selected)} onRestore={() => perform(async () => { await api(`/entries/${selected.id}/restore`, { method: 'POST' }); setSelectedId(null); }, '作例を復元しました')} onCompare={() => { toggleCompare(selected.id); setSelectedId(null); }} onInsight={() => setInsightEditor({ source: selected })} onSelect={openEntryDetail} onSelectCharacter={id => openCharacterDetail(id, selected.characterVersions?.[id])} notice={notice} />}
+    {selectedCharacter && library && <CharacterDetails initialVersion={characterVersion} key={`character-${selectedCharacter.id}-${selectedCharacter.version}`} character={selectedCharacter} library={library} onClose={() => setSelectedCharacterId(null)} onEdit={() => setCharacterEditor({ character: selectedCharacter })} onFavorite={() => perform(() => api(`/characters/${selectedCharacter.id}/favorite`, { method: 'PATCH', body: JSON.stringify({ favorite: !selectedCharacter.favorite }) }))} onDelete={() => deleteCharacter(selectedCharacter)} onCreateEntry={character => setEditor({ character })} onSelectEntry={openEntryDetail} onFilterEntries={() => navigate('all', selectedCharacter.id)} notice={notice} />}
     {editor && library && <EntryEditor key={`editor-${editor.entry?.id || editor.parent?.id || editor.character?.id || 'new'}`} config={editor} library={library} onClose={() => setEditor(null)} onSaved={entry => { setEditor(null); refresh().catch(error => notice(errorMessage(error), true)); openEntryDetail(entry.id); }} notice={notice} />}
     {characterEditor && library && <CharacterEditor key={`character-editor-${characterEditor.character?.id || 'new'}`} config={characterEditor} library={library} onClose={() => setCharacterEditor(null)} onSaved={character => { setCharacterEditor(null); refresh().catch(error => notice(errorMessage(error), true)); openCharacterDetail(character.id); }} notice={notice} onDelete={characterEditor.character ? () => deleteCharacter(characterEditor.character!) : undefined} />}
-    {showComparison && comparing.length >= 2 && <Compare entries={comparing} onClose={() => setShowComparison(false)} notice={notice} />}
+    {showComparison && comparing.length >= 2 && <Compare onInsight={sources => { setShowComparison(false); setInsightEditor({ sources }); }} entries={comparing} onClose={() => setShowComparison(false)} notice={notice} />}
     {insightEditor && library && <InsightEditor key={`insight-${insightEditor.note?.id || 'new'}`} {...insightEditor} library={library} onClose={() => setInsightEditor(null)} onSaved={() => { setInsightEditor(null); refresh().catch(error => notice(errorMessage(error), true)); }} notice={notice} onDelete={insightEditor.note ? () => setConfirmation({ title: '知見を削除しますか？', message: 'この知見メモを削除します。関連する作例はそのまま残ります。', label: '知見を削除', action: async () => { await api(`/notes/${insightEditor.note!.id}`, { method: 'DELETE' }); setInsightEditor(null); await refresh(); notice('知見を削除しました'); } }) : undefined} />}
     {settings && library && <Settings library={library} onClose={() => setSettings(false)} refresh={refresh} notice={notice} onHideSamples={removeSamples} />}
     {collectionEditor && <CollectionEditor onClose={() => setCollectionEditor(false)} onSaved={async id => { setCollectionEditor(false); await refresh(); navigate(`collection:${id}`); notice('コレクションを作成しました'); }} />}

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
+import { Database } from './database.mjs';
 import { initialLibrary } from './samples.mjs';
 import { inspectFile, IMAGE_LIMIT, VIDEO_LIMIT, upgradeLibrary } from './media.mjs';
 
@@ -26,6 +27,21 @@ export function cleanIds(value, max = 40) {
   return [...new Set(value.map(id => cleanText(id, 100)).filter(Boolean))];
 }
 
+export function promptBlocks(value = []) {
+  if (!Array.isArray(value) || value.length > 32) throw new UserError('プロンプトのブロックは32件までです。');
+  const blocks = value.map(block => ({ label: cleanText(block?.label, 60), text: cleanText(block?.text, 100000) }));
+  if (blocks.map(b => b.text).join('\n').length > 100000) throw new UserError('プロンプトが長すぎます。');
+  return blocks;
+}
+
+export function pinVersions(ids, requested, characters) {
+  return Object.fromEntries(ids.map(id => {
+    const character = characters.find(item => item.id === id);
+    const number = requested?.[id];
+    return [id, character?.history?.some(v => v.version === number) ? number : character?.version ?? 1];
+  }));
+}
+
 export function entryFields(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new UserError('作例の形式が正しくありません。');
   const sourceKind = ['own', 'found', 'sample'].includes(value.sourceKind) ? value.sourceKind : 'own';
@@ -33,6 +49,7 @@ export function entryFields(value) {
   if (sourceUrl && !/^https?:\/\/[^\s]+$/i.test(sourceUrl)) throw new UserError('出典URLは http または https で入力してください。');
   return {
     title: cleanText(value.title, 200), prompt: cleanText(value.prompt, 100000),
+    blocks: promptBlocks(value.blocks),
     mediaType: value.mediaType === 'video' ? 'video' : 'image',
     negativePrompt: cleanText(value.negativePrompt, 50000), videoSettings: videoFields(value.videoSettings),
     model: cleanText(value.model, 200), collectionId: cleanText(value.collectionId, 100),
@@ -83,7 +100,7 @@ export function noteFields(value, library) {
   return {
     title, content: cleanText(value.content, 100000), model: cleanText(value.model, 200),
     tags: cleanTags(value.tags ?? []), status: value.status === 'verified' ? 'verified' : 'hypothesis',
-    relatedIds: [...new Set(value.relatedIds.filter(id => library.entries.some(entry => entry.id === id)))],
+    relatedIds: [...new Set(value.relatedIds.filter(id => library.entryIds?.has(id) ?? library.entries.some(entry => entry.id === id)))],
   };
 }
 
@@ -93,6 +110,12 @@ export class LibraryStore {
     await fs.mkdir(path.join(this.directory, 'media'), { recursive: true, mode: 0o700 });
     await this.acquireLock();
     try {
+      this.revision = randomUUID();
+      const filename = path.join(this.directory, 'library.sqlite');
+      this.database = new Database(filename);
+      await fs.chmod(filename, 0o600);
+      this.state = this.database.load();
+      if (this.state) return this;
       let fresh = false;
       try { this.state = JSON.parse(await fs.readFile(this.file, 'utf8')); }
       catch (error) {
@@ -106,7 +129,10 @@ export class LibraryStore {
         await fs.copyFile(this.file, path.join(this.directory, snapshotName), constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; });
       }
       this.state = upgradeLibrary(this.state);
-      if (fresh || migrating) await this.write(this.state);
+      this.state.schemaVersion = 4;
+      for (const character of this.state.characters) Object.assign(character, { version: 1, history: [] });
+      for (const entry of this.state.entries) entry.characterVersions = pinVersions(entry.characterIds, {}, this.state.characters);
+      this.database.commit(null, this.state);
       return this;
     } catch (error) { await this.releaseLock(); throw error; }
   }
@@ -137,28 +163,29 @@ export class LibraryStore {
     throw new Error('ライブラリの起動を完了できませんでした。');
   }
   async releaseLock() {
+    this.database?.close(); this.database = null;
     const lock = await fs.readFile(this.lockFile, 'utf8').then(JSON.parse).catch(() => null);
     if (lock?.token === this.lockToken) await fs.unlink(this.lockFile).catch(() => {});
   }
-  async write(value) {
-    const temporary = `${this.file}.${randomUUID()}.tmp`;
-    const handle = await fs.open(temporary, 'wx', 0o600);
-    try { await handle.writeFile(JSON.stringify(value, null, 2)); await handle.sync(); }
-    finally { await handle.close(); }
-    try { await fs.copyFile(this.file, `${this.file}.previous`); }
-    catch (error) { if (error.code !== 'ENOENT') { await fs.unlink(temporary).catch(() => {}); throw error; } }
-    await fs.rename(temporary, this.file);
+  enqueue(fn) {
+    const task = this.queue.catch(() => {}).then(fn);
+    this.queue = task;
+    return task;
   }
   mutate(fn) {
-    const task = this.queue.catch(() => {}).then(async () => {
-      const next = structuredClone(this.state);
+    return this.enqueue(async () => {
+      const next = { ...this.state };
       const result = await fn(next);
-      await this.write(next);
+      const changes = this.database.commit(this.state, next);
+      this.delta = { since: this.revision, changes };
+      this.revision = randomUUID();
       this.state = next;
       return result;
     });
-    this.queue = task;
-    return task;
+  }
+  snapshot(since) {
+    const changes = since === this.revision ? {} : since && since === this.delta?.since ? this.delta.changes : null;
+    return { ...(changes ? { changes, settings: this.state.settings } : this.state), revision: this.revision };
   }
   async saveMedia(file, dimensions = {}, poster = false) {
     const inspected = await inspectFile(file.path);
@@ -168,6 +195,7 @@ export class LibraryStore {
     const filename = `${id}.${type[0]}`;
     await fs.chmod(file.path, 0o600);
     await fs.copyFile(file.path, path.join(this.directory, 'media', filename), constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; });
+    this.stats = null;
     // Multipart names are sent as UTF-8 by browsers; busboy exposes latin1 strings.
     const decoded = Buffer.from(file.originalname, 'latin1').toString('utf8');
     return { id, url: `/media/${filename}`, originalName: cleanText(decoded, 500), mime: type[1], kind: type[2], size,
@@ -175,9 +203,18 @@ export class LibraryStore {
       height: Number.isFinite(dimensions.height) ? Math.max(0, Math.min(dimensions.height, 100000)) : 0,
       ...(type[2] === 'video' ? { duration: Number.isFinite(dimensions.duration) ? Math.max(0, Math.min(dimensions.duration, 86400)) : 0 } : {}) };
   }
-  async info() {
-    const files = await fs.readdir(path.join(this.directory, 'media'));
-    const sizes = await Promise.all(files.map(file => fs.stat(path.join(this.directory, 'media', file)).then(stat => stat.size)));
-    return { directory: this.directory, mediaBytes: sizes.reduce((sum, size) => sum + size, 0), mediaCount: files.length };
+  info() {
+    if (!this.stats) this.stats = this.measure().catch(error => { this.stats = null; throw error; });
+    return this.stats;
+  }
+  async measure() {
+    const dir = path.join(this.directory, 'media');
+    const files = await fs.readdir(dir);
+    let mediaBytes = 0;
+    for (let i = 0; i < files.length; i += 32) {
+      const stats = await Promise.all(files.slice(i, i + 32).map(file => fs.lstat(path.join(dir, file))));
+      for (const stat of stats) mediaBytes += stat.size;
+    }
+    return { directory: this.directory, mediaBytes, mediaCount: files.length };
   }
 }

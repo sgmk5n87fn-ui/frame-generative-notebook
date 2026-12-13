@@ -1,3 +1,4 @@
+import { TrialTree } from './Trials';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, BookOpen, Check, Columns2, Copy, CornerDownRight, Edit3, Expand, GitBranch, RotateCcw, Star, Trash2, X, Image as ImageIcon, Film, Download, UserRound } from 'lucide-react';
 import type { Asset, Character, Entry, Library, Notice } from '../types';
@@ -5,8 +6,8 @@ import { bytesLabel, longDate, statusLabels } from '../types';
 import { EntryImage, AssetPreview, MediaViewer, IconButton, Modal, SourceLink, Tags, useDialogFocus } from './UI';
 import { assetKind, entryKind, durationLabel, videoSettingsLabels } from '../media';
 
-export function Details({ entry, library, onClose, onEdit, onDuplicate, onFavorite, onDelete, onRestore, onCompare, onInsight, onSelect, onSelectCharacter, notice }: {
-  entry: Entry; library: Library; onClose: () => void; onEdit: () => void; onDuplicate: () => void;
+export function Details({ onComparePair, entry, library, onClose, onEdit, onDuplicate, onFavorite, onDelete, onRestore, onCompare, onInsight, onSelect, onSelectCharacter, notice }: {
+  onComparePair: (ids: string[]) => void; entry: Entry; library: Library; onClose: () => void; onEdit: () => void; onDuplicate: () => void;
   onFavorite: () => void; onDelete: () => void; onRestore: () => void; onCompare: () => void;
   onInsight: () => void; onSelect: (id: string) => void; onSelectCharacter: (id: string) => void; notice: Notice;
 }) {
@@ -17,7 +18,10 @@ export function Details({ entry, library, onClose, onEdit, onDuplicate, onFavori
   useDialogFocus(panel, onClose);
   useEffect(() => { setImageIndex(0); setLightbox(null); }, [entry.id]);
   const collection = library.collections.find(item => item.id === entry.collectionId);
-  const characters = (entry.characterIds || []).map(id => library.characters.find(character => character.id === id)).filter((character): character is Character => Boolean(character));
+  const characters = (entry.characterIds || []).map(id => {
+    const current = library.characters.find(character => character.id === id);
+    return current?.history?.find(version => version.version === entry.characterVersions?.[id]) ?? current;
+  }).filter((character): character is Character => Boolean(character));
   const parent = library.entries.find(item => item.id === entry.parentId && !item.deletedAt);
   const children = library.entries.filter(item => item.parentId === entry.id && !item.deletedAt);
   const relatedNotes = library.notes.filter(note => note.relatedIds.includes(entry.id));
@@ -37,7 +41,7 @@ export function Details({ entry, library, onClose, onEdit, onDuplicate, onFavori
           <h2>{entry.title}</h2><div className="detail-meta"><span>{entry.model || 'モデル未設定'}</span><span>·</span><span>{collection?.name || '未整理'}</span></div><Tags values={entry.tags} limit={40} />
           {entry.sourceKind === 'sample' && <div className="sample-disclaimer">表示確認用の写真素材です。下のプロンプトは使い方の例として作成したもので、この写真を生成したものではありません。</div>}
           {entry.deletedAt ? <div className="detail-main-actions"><button className="button primary" onClick={onRestore}><RotateCcw size={16} />作例を復元</button><button className="button danger-ghost" onClick={onDelete}><Trash2 size={16} />完全に削除</button></div> : <div className="detail-main-actions"><button className="button primary" onClick={() => { pausePlayback(); onDuplicate(); }}><GitBranch size={16} />複製して試す</button><button className="button" onClick={() => { pausePlayback(); onEdit(); }}><Edit3 size={16} />編集</button></div>}
-          {characters.length > 0 && <section className="detail-section"><h3>登場する人物・キャラ</h3><div className="detail-character-links">{characters.map(character => <button key={character.id} className="character-link-pill" onClick={() => { pausePlayback(); onSelectCharacter(character.id); }}><span className="character-chip-avatar">{character.images[0] ? <AssetPreview asset={character.images[0]} title={character.name} /> : <UserRound size={14} />}</span><span><strong>{character.name}</strong>{character.summary && <small>{character.summary}</small>}</span><ArrowRight size={14} /></button>)}</div></section>}
+          {characters.length > 0 && <section className="detail-section"><h3>登場する人物・キャラ</h3><div className="detail-character-links">{characters.map(character => <button key={character.id} className="character-link-pill" onClick={() => { pausePlayback(); onSelectCharacter(character.id); }}><span className="character-chip-avatar">{character.images[0] ? <AssetPreview asset={character.images[0]} title={character.name} /> : <UserRound size={14} />}</span><span><strong>{character.name} · v{entry.characterVersions?.[character.id] ?? character.version}</strong>{character.summary && <small>{character.summary}</small>}</span><ArrowRight size={14} /></button>)}</div></section>}
           <section className="detail-section"><div className="section-heading"><h3>プロンプト</h3><button className="text-button" onClick={copy} disabled={!entry.prompt}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'コピー済み' : 'コピー'}</button></div><div className={`prompt-display ${!entry.prompt ? 'muted' : ''}`}>{entry.prompt || 'プロンプトはまだ記録されていません。'}</div></section>
           {entry.negativePrompt && <section className="detail-section"><h3>ネガティブプロンプト</h3><div className="prompt-display">{entry.negativePrompt}</div></section>}
           {entryKind(entry) === 'video' && videoSettingsLabels(entry.videoSettings).length > 0 && <section className="detail-section"><h3>動画の生成条件</h3><div className="video-condition-tags">{videoSettingsLabels(entry.videoSettings).map(label => <span key={label}>{label}</span>)}</div></section>}
@@ -45,6 +49,7 @@ export function Details({ entry, library, onClose, onEdit, onDuplicate, onFavori
           {entry.references.length > 0 && <section className="detail-section"><h3>参照画像・動画 <span className="muted">{entry.references.length}</span></h3><div className="reference-grid">{entry.references.map(asset => <button key={asset.id} onClick={() => { pausePlayback(); setLightbox(asset); }} aria-label={`${asset.originalName}を拡大`}><AssetPreview asset={asset} title={asset.originalName} /></button>)}</div></section>}
           <section className="detail-section"><div className="section-heading"><h3>観察・気づき</h3>{!entry.deletedAt && <button className="text-button" onClick={() => { pausePlayback(); onInsight(); }}><BookOpen size={14} />知見に残す</button>}</div><p className={`multiline detail-body-text ${!entry.observation ? 'muted' : ''}`}>{entry.observation || '良かったところ、気になるところを記録してみましょう。'}</p></section>
           {(parent || children.length > 0) && <section className="detail-section"><h3>試行のつながり</h3>{parent && <button className="linked-entry" onClick={() => onSelect(parent.id)}><CornerDownRight size={16} /><span><small>元の作例</small>{parent.title}</span><ArrowRight size={15} /></button>}{children.map(child => <button className="linked-entry" key={child.id} onClick={() => onSelect(child.id)}><GitBranch size={16} /><span><small>この作例からの試行</small>{child.title}</span><ArrowRight size={15} /></button>)}</section>}
+          <TrialTree entry={entry} entries={library.entries} open={onSelect} compare={onComparePair} />
           {relatedNotes.length > 0 && <section className="detail-section"><h3>関連する知見</h3>{relatedNotes.map(note => <div className="linked-note" key={note.id}><BookOpen size={15} /><div><strong>{note.title}</strong><p>{note.content.slice(0, 160)}</p></div></div>)}</section>}
           {entry.sourceUrl && <section className="detail-section"><h3>出典</h3><SourceLink url={entry.sourceUrl} /></section>}
           <div className="record-info"><span>作成：{longDate(entry.createdAt)}</span><span>更新：{longDate(entry.updatedAt)}</span>{currentAsset && entry.sourceKind !== 'sample' && <><span>{currentIsVideo ? <Film size={12} /> : <ImageIcon size={12} />}{currentAsset.width > 0 && `${currentAsset.width} × ${currentAsset.height} px · `}{currentIsVideo && `${durationLabel(currentAsset.duration)} · `}{bytesLabel(currentAsset.size)} · 原本を保存</span><a className="source-link" href={currentAsset.url} download={currentAsset.originalName}><Download size={13} />原本を書き出す</a></>}</div>

@@ -43,11 +43,12 @@ export function CharacterCards({
     </div>;
   }
 
-  const activeEntries = library.entries.filter(entry => !entry.deletedAt);
+  const counts = new Map<string, number>();
+  for (const entry of library.entries) if (!entry.deletedAt) for (const id of entry.characterIds) counts.set(id, (counts.get(id) ?? 0) + 1);
 
   return <div className="character-grid">
     {characters.map(character => {
-      const entryCount = activeEntries.filter(entry => entry.characterIds?.includes(character.id)).length;
+      const entryCount = counts.get(character.id) ?? 0;
       const extraImages = character.images.slice(1, 5);
       const overflowCount = Math.max(0, character.images.length - 5);
       const previewText = character.summary || character.profile;
@@ -92,25 +93,28 @@ export function CharacterCards({
 }
 
 export function CharacterDetails({
-  character, library, onClose, onEdit, onFavorite, onDelete, onCreateEntry, onSelectEntry, onFilterEntries, notice,
+  character: latest, initialVersion, library, onClose, onEdit, onFavorite, onDelete, onCreateEntry, onSelectEntry, onFilterEntries, notice,
 }: {
   character: Character;
   library: Library;
   onClose: () => void;
+  initialVersion?: number;
   onEdit: () => void;
   onFavorite: () => void;
   onDelete: () => void;
-  onCreateEntry: () => void;
+  onCreateEntry: (character: Character) => void;
   onSelectEntry: (entryId: string) => void;
   onFilterEntries: () => void;
   notice: Notice;
 }) {
+  const [version, setVersion] = useState(initialVersion);
+  const character = latest.history?.find(v => v.version === version) ?? latest;
   const [imageIndex, setImageIndex] = useState(0);
   const [lightbox, setLightbox] = useState<Asset | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const panel = useRef<HTMLElement>(null);
   useDialogFocus(panel, onClose);
-  useEffect(() => { setImageIndex(0); setLightbox(null); setCopiedKey(null); }, [character.id]);
+  useEffect(() => { setImageIndex(0); setLightbox(null); setCopiedKey(null); }, [character.id, character.version]);
   useEffect(() => {
     if (imageIndex >= character.images.length) setImageIndex(0);
   }, [character.images.length, imageIndex]);
@@ -139,8 +143,8 @@ export function CharacterDetails({
       <header className="detail-topbar">
         <span className="eyebrow">FRAME / CHARACTER</span>
         <div className="inline-actions">
-          <IconButton label={character.favorite ? 'お気に入りを解除' : 'お気に入りに追加'} onClick={onFavorite} className={character.favorite ? 'is-favorite' : ''}>
-            <Star size={18} fill={character.favorite ? 'currentColor' : 'none'} />
+          <IconButton label={latest.favorite ? 'お気に入りを解除' : 'お気に入りに追加'} onClick={onFavorite} className={latest.favorite ? 'is-favorite' : ''}>
+            <Star size={18} fill={latest.favorite ? 'currentColor' : 'none'} />
           </IconButton>
           <IconButton label="詳細を閉じる" onClick={onClose}><X size={20} /></IconButton>
         </div>
@@ -179,6 +183,14 @@ export function CharacterDetails({
 
         <div className="detail-content">
           <h2>{character.name}</h2>
+          <label className="field version-picker">設定の履歴
+            <select aria-label="設定の履歴" value={character.version} onChange={e => { pausePlayback(); setVersion(Number(e.target.value) === latest.version ? undefined : Number(e.target.value)); }}>
+              {[latest, ...(latest.history ?? []).slice().reverse()].map(v => <option key={v.version} value={v.version}>
+                v{v.version} · {v === latest ? '現在 · ' : ''}{v.change || new Date(v.updatedAt).toLocaleString('ja-JP')}
+              </option>)}
+            </select>
+          </label>
+          {currentAsset?.role && <p className="field-help">表示中の資料 · {currentAsset.role}</p>}
           {character.summary && <p className="character-detail-summary">{character.summary}</p>}
           <div className="detail-meta">
             <span>{character.model || 'モデル未設定'}</span>
@@ -189,10 +201,10 @@ export function CharacterDetails({
           </div>
           <Tags values={character.tags} limit={40} />
           <div className="detail-main-actions">
-            <button className="button primary" onClick={() => { pausePlayback(); onCreateEntry(); }}>
+            <button className="button primary" onClick={() => { pausePlayback(); onCreateEntry(character); }}>
               <Sparkles size={16} />このキャラで作例を追加
             </button>
-            <button className="button" onClick={() => { pausePlayback(); onEdit(); }}>
+            <button className="button" disabled={character !== latest} onClick={() => { pausePlayback(); onEdit(); }}>
               <Edit3 size={16} />編集
             </button>
           </div>
@@ -283,7 +295,7 @@ export function CharacterDetails({
         {relatedEntries.length > 0
           ? <button className="text-button" onClick={() => { pausePlayback(); onFilterEntries(); }}>このキャラの作例を見る（{relatedEntries.length}件）</button>
           : <span className="muted" style={{ fontSize: 12 }}>参照画像と設定をひとまとめに</span>}
-        <IconButton label="人物・キャラを削除" onClick={onDelete}><Trash2 size={17} /></IconButton>
+        <IconButton label="人物・キャラを削除" disabled={character !== latest} onClick={onDelete}><Trash2 size={17} /></IconButton>
       </footer>
     </aside>
     {lightbox && <Modal title={lightbox.originalName || character.name} onClose={() => setLightbox(null)} className="lightbox-dialog" wide>
@@ -303,6 +315,8 @@ export function CharacterEditor({
   onDelete?: () => void;
 }) {
   const source = config.character;
+  const [change, setChange] = useState('');
+  const [roles, setRoles] = useState<Record<string, string>>({});
   const [name, setName] = useState(source?.name || '');
   const [summary, setSummary] = useState(source?.summary || '');
   const [prompt, setPrompt] = useState(source?.prompt || '');
@@ -388,7 +402,7 @@ export function CharacterEditor({
       form.append('data', JSON.stringify({
         name, summary, prompt, negativePrompt, model, conditions, profile, tags: finalTags, favorite,
         keepImageIds: images.filter(item => item.asset).map(item => item.asset!.id),
-        imageOrder,
+        change, roles: images.map(item => roles[item.key] ?? item.asset?.role ?? ''), imageOrder,
         dimensions,
       }));
       const result = await api<Character>(source ? `/characters/${source.id}` : '/characters', { method: source ? 'PATCH' : 'POST', body: form });
@@ -451,6 +465,14 @@ export function CharacterEditor({
             </div>
             <input type="file" ref={input} hidden accept={mediaAccept} multiple onChange={event => { addFiles(Array.from(event.target.files || [])); event.target.value = ''; }} />
           </section>
+          {images.length > 0 && <details className="advanced-fields">
+            <summary>参照画像の役割</summary>
+            <datalist id="roles">{['正面顔', '横顔', '体格', '衣装', '表情'].map(label => <option key={label}>{label}</option>)}</datalist>
+            {images.map((item, i) => <label className="field" key={item.key}>{i + 1} · {item.asset?.originalName ?? item.file?.name}
+              <input list="roles" maxLength={60} aria-label={'参照画像の役割 ' + (i + 1)} value={roles[item.key] ?? item.asset?.role ?? ''}
+                onChange={e => setRoles({ ...roles, [item.key]: e.target.value })} placeholder="正面顔、衣装など" />
+            </label>)}
+          </details>}
           <p className="field-help">最初の画像が一覧の代表画像になります。正面・横顔・全身・表情集などをまとめて保管できます。</p>
           <div className="media-footnote">
             <ArrowUpFromLine size={14} />
@@ -462,6 +484,9 @@ export function CharacterEditor({
           <label className="field">
             名前
             <input aria-label="名前" required autoFocus value={name} maxLength={200} onChange={event => setName(event.target.value)} placeholder="例：アオイ / Aoi" />
+          </label>
+          <label className="field">v{(source?.version ?? 0) + 1} の変更メモ
+            <input aria-label="変更メモ" value={change} maxLength={400} onChange={e => setChange(e.target.value)} placeholder="例：正面顔の基準を更新" />
           </label>
           <label className="field">
             一言メモ・役割

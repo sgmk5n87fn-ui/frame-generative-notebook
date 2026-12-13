@@ -49,7 +49,7 @@ export function EntryImage({ entry, className = '', index = 0 }: { entry: Entry;
 }
 
 export function AssetPreview({ asset, title, className = '' }: { asset: Asset; title: string; className?: string }) {
-  if (assetKind(asset) === 'image') return <img className={className} src={asset.url} alt={title} loading="lazy" />;
+  if (assetKind(asset) === 'image') return <img className={className} src={asset.url.startsWith('/media/') ? '/api/preview/' + (className === 'detail-image' ? 1536 : 512) + '/' + asset.url.slice(7) : asset.url} alt={title} loading="lazy" decoding="async"  />;
   return <div className={`video-preview ${className}`}>{asset.posterUrl ? <img src={asset.posterUrl} alt={title} loading="lazy" /> : <div className="image-placeholder"><Film size={28} strokeWidth={1.3} /></div>}<span className="video-play-mark"><Play size={16} fill="currentColor" /></span><span className="video-duration">{durationLabel(asset.duration)}</span></div>;
 }
 
